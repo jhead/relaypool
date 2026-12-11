@@ -70,7 +70,7 @@ app="$scratch/build/RelayPool.app"
 helper="$app/Contents/Helpers/relaypool"
 [[ -x "$helper" && -x "$app/Contents/MacOS/RelayPoolMenu" ]] || fail "app or router helper missing"
 for executable in "$helper" "$app/Contents/MacOS/RelayPoolMenu"; do
-    lipo -verify_arch "$release_arch" "$executable" || fail "missing $release_arch slice in $executable"
+    lipo "$executable" -verify_arch "$release_arch" || fail "missing $release_arch slice in $executable"
 done
 
 printf '%s' "$cert_data" | base64 -D > "$p12"
@@ -92,6 +92,7 @@ done < "$scratch/original-keychains"
 keychain_password="$(openssl rand -hex 32)"
 keychain_started=true
 security create-keychain -p "$keychain_password" "$keychain"
+security list-keychains -d user -s "$keychain" ${saved_keychains[@]+"${saved_keychains[@]}"}
 security set-keychain-settings -lut 7200 "$keychain"
 security unlock-keychain -p "$keychain_password" "$keychain"
 security import "$p12" -f pkcs12 -x -k "$keychain" -P "$cert_password" -T /usr/bin/codesign >/dev/null
