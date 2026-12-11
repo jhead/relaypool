@@ -1,0 +1,15 @@
+.DS_Store
+build/
+dist/
+.build/
+.swiftpm/
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.env.*
+!.env.example
+.relaypool/
+*.p12
+*.p8
+*.keychain-db

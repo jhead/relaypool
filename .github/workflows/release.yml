@@ -1,0 +1,192 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Verify release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.check.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Match the app version to the tag
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          python3 - <<'PY'
+          import os, plistlib
+          with open("mac/Packaging/Info.plist", "rb") as source:
+              version = plistlib.load(source)["CFBundleShortVersionString"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          if tag != f"v{version}":
+              raise SystemExit(f"Tag {tag} does not match bundle version {version}")
+          PY
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  linux:
+    name: Build Linux archives
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      amd64: ${{ steps.hash.outputs.amd64 }}
+      arm64: ${{ steps.hash.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Build both architectures
+        run: sh scripts/package-linux.sh "$RUNNER_TEMP/assets"
+      - name: Verify package contents and record digests
+        id: hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/assets"
+          for arch in amd64 arm64; do
+            name="RelayPool-linux-$arch"
+            tar -xzf "$name.tar.gz" -C "$RUNNER_TEMP"
+            dir="$RUNNER_TEMP/$name"
+            test -x "$dir/relaypool"
+            test -x "$dir/install-linux.sh"
+            test -s "$dir/relaypool.service"
+            test -s "$dir/README.md"
+            go version -m "$dir/relaypool" > "$RUNNER_TEMP/go-buildinfo"
+            grep -Fq "GOARCH=$arch" "$RUNNER_TEMP/go-buildinfo"
+            grep -Fq "GOOS=linux" "$RUNNER_TEMP/go-buildinfo"
+            if [[ "$arch" == amd64 ]]; then "$dir/relaypool" --help; fi
+            echo "$arch=$(sha256sum "$name.tar.gz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-packages
+          path: ${{ runner.temp }}/assets/RelayPool-linux-*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+  mac:
+    name: Sign and notarize Apple Silicon archive
+    needs: tests
+    runs-on: macos-15
+    environment: release
+    timeout-minutes: 90
+    outputs:
+      sha256: ${{ steps.hash.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Sign, notarize and staple
+        env:
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          test "$(uname -m)" = arm64
+          bash mac/ci-release.sh "$RUNNER_TEMP/assets"
+      - name: Verify packaged version and record digest
+        id: hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/assets/RelayPool-macOS-arm64.zip"
+          unzip -p "$zip" RelayPool.app/Contents/Info.plist > "$RUNNER_TEMP/package.plist"
+          version=$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/package.plist")
+          test "v$version" = "$GITHUB_REF_NAME"
+          echo "sha256=$(shasum -a 256 "$zip" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-package
+          path: ${{ runner.temp }}/assets/RelayPool-macOS-arm64.zip
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+  publish:
+    name: Verify assets and publish GitHub Release
+    needs: [version, linux, mac]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages
+          path: assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-package
+          path: assets
+      - name: Verify files against their build jobs
+        working-directory: assets
+        env:
+          LINUX_AMD64: ${{ needs.linux.outputs.amd64 }}
+          LINUX_ARM64: ${{ needs.linux.outputs.arm64 }}
+          MAC_ARM64: ${{ needs.mac.outputs.sha256 }}
+        run: |
+          printf '%s  %s\n' \
+            "$LINUX_AMD64" RelayPool-linux-amd64.tar.gz \
+            "$LINUX_ARM64" RelayPool-linux-arm64.tar.gz \
+            "$MAC_ARM64" RelayPool-macOS-arm64.zip > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+      - name: Publish verified release
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_REVISION: ${{ needs.version.outputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$EXPECTED_REVISION"
+          if ! draft=$(gh release view "$tag" --json isDraft --jq '.isDraft'); then
+            gh release create "$tag" --verify-tag --draft --generate-notes --title "RelayPool $tag"
+            draft=true
+          fi
+          files=(RelayPool-linux-amd64.tar.gz RelayPool-linux-arm64.tar.gz RelayPool-macOS-arm64.zip SHA256SUMS)
+          if [[ "$draft" == true ]]; then
+            gh release upload "$tag" "${files[@]}" --clobber
+          fi
+          expected=$(printf '%s\n' "${files[@]}" | sort)
+          actual=$(gh release view "$tag" --json assets --jq '.assets[].name' | sort)
+          test "$expected" = "$actual"
+          gh release download "$tag" --dir "$RUNNER_TEMP/release-check"
+          cmp SHA256SUMS "$RUNNER_TEMP/release-check/SHA256SUMS"
+          (cd "$RUNNER_TEMP/release-check" && sha256sum --check --strict SHA256SUMS)
+          if [[ "$draft" == true ]]; then
+            test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$EXPECTED_REVISION"
+            gh release edit "$tag" --draft=false
+          fi

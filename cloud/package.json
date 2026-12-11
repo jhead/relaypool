@@ -1,0 +1,14 @@
+{
+  "name": "relaypool-control",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": { "jose": "6.2.12" },
+  "devDependencies": { "wrangler": "4.105.0" },
+  "engines": { "node": ">=22.13.0" }
+}

@@ -1,0 +1,14 @@
+[Unit]
+Description=RelayPool inference router
+After=network.target
+
+[Service]
+ExecStart=%h/.local/bin/relaypool serve
+Restart=on-failure
+RestartSec=5
+UMask=0077
+EnvironmentFile=-%h/.relaypool/service.env
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

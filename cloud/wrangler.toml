@@ -1,0 +1,22 @@
+name = "relaypool-control"
+main = "src/worker.js"
+compatibility_date = "2026-02-01"
+
+[vars]
+PUBLIC_ORIGIN = "http://localhost:8787"
+OIDC_ISSUER = "https://YOUR-TENANT.auth0.com/"
+OIDC_CLIENT_ID = "REPLACE_WITH_CLIENT_ID"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "relaypool"
+database_id = "00000000-0000-4000-8000-000000000000"
+migrations_dir = "migrations"
+
+[[ratelimits]]
+name = "PUBLIC_LIMIT"
+namespace_id = "8194"
+simple = { limit = 60, period = 60 }
+
+[triggers]
+crons = ["17 * * * *"]

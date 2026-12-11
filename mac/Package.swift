@@ -1,0 +1,12 @@
+// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "RelayPoolMenu",
+    platforms: [.macOS(.v14)],
+    products: [.executable(name: "RelayPoolMenu", targets: ["RelayPoolMenu"])],
+    targets: [
+        .executableTarget(name: "RelayPoolMenu"),
+        .testTarget(name: "RelayPoolMenuTests", dependencies: ["RelayPoolMenu"])
+    ]
+)

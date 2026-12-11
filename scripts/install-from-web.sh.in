@@ -1,0 +1,106 @@
+#!/bin/sh
+# Generated for the Linux archives published with this installer.
+set -eu
+
+usage() {
+    cat <<'HELP'
+RelayPool Linux installer
+  install.sh                    Install the CLI for the current user
+  install.sh --rtx [flags]      Enroll a llama.cpp contributor over Tailscale
+  install.sh --enroll [flags]   Enroll with explicit relaypool enroll flags
+
+--rtx expects llama.cpp at http://127.0.0.1:8080/v1, selects all current
+models, and shares one concurrent slot. Override with --llama-url URL or
+--max-concurrent N. For explicit network settings or individual models,
+use --enroll with --listen, --advertise, --llama-url and --model flags.
+HELP
+}
+
+install_cli() {
+    bindir="$HOME/.local/bin"
+    mkdir -p "$bindir"
+    staged_binary=$(mktemp "$bindir/.relaypool.XXXXXX")
+    install -m 0755 "$bundle/relaypool" "$staged_binary"
+    mv -f "$staged_binary" "$bindir/relaypool"
+    printf 'Installed %s/relaypool\n' "$bindir"
+}
+
+configure_rtx() {
+    # Use the Linux tailnet IP only if it belongs to a local interface.
+    # A Windows-hosted Tailscale address must be reached through a proxy.
+    ts_ip=$(tailscale ip -4 2>/dev/null | head -n 1) || ts_ip=
+    if [ -n "$ts_ip" ] && ip -o -4 addr show 2>/dev/null | awk -v ip="$ts_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
+        listen="$ts_ip:11459"
+        advertise="http://$listen"
+        return
+    fi
+    win_cli=$(command -v tailscale.exe || true)
+    if [ -z "$win_cli" ]; then win_cli='/mnt/c/Program Files/Tailscale/tailscale.exe'; fi
+    dns=
+    if [ -x "$win_cli" ] && command -v python3 >/dev/null; then
+        dns=$("$win_cli" status --json 2>/dev/null | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+if s.get("BackendState") == "Running":
+    print(s["Self"]["DNSName"].rstrip("."))
+' 2>/dev/null) || dns=
+    fi
+    case "$dns" in
+        *.ts.net)
+            listen=127.0.0.1:11459
+            advertise="https://$dns:8443"
+            printf 'Windows hosts Tailscale. To forward to this WSL contributor, run in Windows PowerShell (use a free Serve port):\n  tailscale serve --bg --https=8443 http://127.0.0.1:11459\nExpected team address: %s\n' "$advertise"
+            ;;
+        *)
+            printf '%s\n' 'Could not find a connected Tailscale interface in Ubuntu or a Windows Tailscale DNS name.' 'Connect Tailscale and rerun --rtx, or use --enroll with an explicit --listen and --advertise.' >&2
+            return 1
+            ;;
+    esac
+}
+
+main() {
+    case ${1-} in
+        -h|--help) usage; return ;;
+        --rtx|--enroll) mode=$1; shift ;;
+        '') mode=install ;;
+        *) usage >&2; return 2 ;;
+    esac
+    [ "$(uname -s)" = Linux ] || { echo 'Run this command in Linux or WSL Ubuntu.' >&2; return 1; }
+    case $(uname -m) in
+        x86_64|amd64) arch=amd64; hash=@AMD64_SHA@ ;;
+        aarch64|arm64) arch=arm64; hash=@ARM64_SHA@ ;;
+        *) echo 'RelayPool supports x86-64 and ARM64 Linux.' >&2; return 1 ;;
+    esac
+    umask 077
+    temp=$(mktemp -d)
+    staged_binary=
+    trap 'rm -rf -- "$temp"; if [ -n "$staged_binary" ]; then rm -f -- "$staged_binary"; fi' EXIT
+    trap 'exit 1' HUP INT TERM
+    name="RelayPool-linux-$arch"
+    archive="$name.tar.gz"
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 \
+        "https://relaypool.jxh.io/releases/linux/$hash/$archive" -o "$temp/$archive"
+    (cd "$temp" && printf '%s  %s\n' "$hash" "$archive" | sha256sum --check --status)
+    tar -xzf "$temp/$archive" -C "$temp"
+    bundle="$temp/$name"
+    if [ "$mode" = install ]; then install_cli; return; fi
+    if command -v systemctl >/dev/null && systemctl --user is-active --quiet relaypool.service; then
+        echo 'RelayPool is already running. Inspect it with ~/.local/bin/relaypool status.' >&2
+        return 1
+    fi
+    if [ "$mode" = --rtx ]; then
+        configure_rtx
+        set -- --name 'RTX desktop' --llama-url http://127.0.0.1:8080/v1 --all-models --max-concurrent 1 \
+            --listen "$listen" --advertise "$advertise" "$@"
+    fi
+    set -- --control https://relaypool.jxh.io "$@"
+    if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+        sh "$bundle/install-linux.sh" "$@"
+    else
+        install_cli
+        echo 'No systemd user manager is running. Keep this terminal open for the foreground router.'
+        "$HOME/.local/bin/relaypool" enroll --serve "$@"
+    fi
+}
+
+main "$@"

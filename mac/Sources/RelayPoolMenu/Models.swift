@@ -1,0 +1,162 @@
+import Foundation
+
+struct Team: Codable { var id = ""; var name = "" }
+struct NetworkTotals: Codable { var devices = 0; var resources = 0 }
+struct InventoryResource: Codable, Identifiable {
+    var id: String
+    var name: String
+    var kind: String
+    var model: String
+    var models: [String]?
+    var availableModels: [String] {
+        guard online else { return [] }
+        return models ?? (model.isEmpty ? [] : [model])
+    }
+    var online: Bool
+    var device_name: String
+    var local: Bool
+    var detail: String?
+    var reserved_usd: Double?
+    var max_concurrent: Int?
+    var in_flight: Int?
+    var full: Bool {
+        guard online, let max_concurrent, max_concurrent > 0, let in_flight else { return false }
+        return in_flight >= max_concurrent
+    }
+    var availability: String { !online ? "Offline" : full ? "Busy" : "Online" }
+    var symbol: String { kind == "openrouter" ? "cloud" : (local ? "laptopcomputer" : "desktopcomputer") }
+}
+struct Workload: Codable, Identifiable {
+    var id: String
+    var pool: String
+    var resource: String
+    var started_at: String
+    var status: String
+}
+
+struct RouterStatus: Decodable {
+    var paused: Bool
+    var team: Team?
+    var enrolled: Bool
+    var endpoint: String
+    var resources: [InventoryResource]?
+    var stats: NetworkTotals?
+    var workloads: [Workload]?
+    var cloud_error: String?
+}
+
+struct Backend: Codable, Identifiable, Equatable {
+    var id = UUID().uuidString.lowercased()
+    var name = ""
+    var kind = "llama"
+    var base_url = "http://127.0.0.1:8080/v1"
+    private(set) var model = ""
+    private(set) var models: [String] = []
+    var api_key_env = ""
+    var rpm = 0
+    var monthly_usd = 0.0
+    var max_concurrent: Int?
+    static let modelLimit = 256
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, kind, base_url, model, models, api_key_env, rpm, monthly_usd, max_concurrent
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        kind = try values.decode(String.self, forKey: .kind)
+        base_url = try values.decode(String.self, forKey: .base_url)
+        api_key_env = try values.decodeIfPresent(String.self, forKey: .api_key_env) ?? ""
+        rpm = try values.decodeIfPresent(Int.self, forKey: .rpm) ?? 0
+        monthly_usd = try values.decodeIfPresent(Double.self, forKey: .monthly_usd) ?? 0
+        max_concurrent = try values.decodeIfPresent(Int.self, forKey: .max_concurrent)
+        let configured = try values.decodeIfPresent([String].self, forKey: .models) ?? []
+        let legacy = try values.decodeIfPresent(String.self, forKey: .model) ?? ""
+        setModels(configured.isEmpty ? [legacy] : configured)
+    }
+
+    static func distinctModels(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    mutating func setModels(_ ids: [String]) {
+        models = Self.distinctModels(ids)
+        model = models.first ?? ""
+    }
+
+    var concurrentLimit: Int {
+        get { (max_concurrent ?? 0) > 0 ? max_concurrent! : kind == "openrouter" ? 4 : 1 }
+        set { max_concurrent = newValue }
+    }
+}
+struct Pool: Codable, Identifiable, Equatable {
+    var name: String
+    var members: [String]
+    var strategy: String? = nil
+    var id: String { name }
+}
+
+struct RouterConfig: Codable {
+    var control_url: String
+    var device_name: String
+    var contribute: Bool
+    var share_analytics: Bool
+    var peer_listen: String
+    var advertise_url: String
+    var resources: [Backend]
+    var pools: [Pool]
+
+    enum CodingKeys: String, CodingKey { case control_url, device_name, contribute, share_analytics, peer_listen, advertise_url, resources, pools }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        control_url = try values.decodeIfPresent(String.self, forKey: .control_url) ?? ""
+        device_name = try values.decodeIfPresent(String.self, forKey: .device_name) ?? ""
+        contribute = try values.decodeIfPresent(Bool.self, forKey: .contribute) ?? false
+        share_analytics = try values.decodeIfPresent(Bool.self, forKey: .share_analytics) ?? false
+        peer_listen = try values.decodeIfPresent(String.self, forKey: .peer_listen) ?? ""
+        advertise_url = try values.decodeIfPresent(String.self, forKey: .advertise_url) ?? ""
+        resources = try values.decodeIfPresent([Backend].self, forKey: .resources) ?? []
+        pools = try values.decodeIfPresent([Pool].self, forKey: .pools) ?? []
+    }
+}
+struct Enrollment: Decodable { let user_code: String; let verification_uri: String }
+struct Invite: Decodable { let code: String }
+
+enum Page: String, CaseIterable, Identifiable {
+    case overview = "Overview"
+    case analytics = "Analytics"
+    case pools = "Routing pools"
+    case resources = "This device"
+    case team = "Team"
+    var id: Self { self }
+    var symbol: String {
+        switch self {
+        case .overview: return "rectangle.grid.2x2"
+        case .analytics: return "chart.bar.xaxis"
+        case .pools: return "point.3.connected.trianglepath.dotted"
+        case .resources: return "laptopcomputer"
+        case .team: return "person.2"
+        }
+    }
+}
+
+enum LocalError: LocalizedError {
+    case message(String)
+    var errorDescription: String? { if case let .message(message) = self { return message }; return nil }
+}
+
+struct CatalogTarget: Codable, Equatable {
+    let base_url: String
+    let api_key_env: String
+    let api_key: String
+}
+
+struct BackendCatalog: Decodable {
+    let base_url: String
+    let models: [String]
+}

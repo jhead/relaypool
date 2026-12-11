@@ -1,0 +1,6 @@
+node_modules/
+linux-downloads/
+.wrangler/
+.dev.vars*
+!.dev.vars.example
+wrangler.production.toml

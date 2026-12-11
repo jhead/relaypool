@@ -1,0 +1,142 @@
+# RelayPool agent
+
+The agent runs on macOS, Linux and WSL. Clients address a pool name or exact upstream model ID at `http://127.0.0.1:11458/v1`. The agent selects a backend for each complete chat request. Simultaneous requests can run on different devices. A single generation runs on one backend.
+
+## Local quick start
+
+Build with Go 1.23 or newer, then start the agent.
+
+```sh
+go build -o relaypool .
+./relaypool serve
+```
+
+Start llama.cpp with a model of your choice. Its `/v1/models` response gives the exact upstream model ID. Configure the resource in the Mac app or submit the following file as a replacement configuration. Choose a unique resource ID before sharing it with your team.
+
+```json
+{
+  "device_name": "My MacBook",
+  "control_url": "",
+  "contribute": false,
+  "peer_listen": "127.0.0.1:11459",
+  "advertise_url": "",
+  "resources": [{
+    "id": "my-mac-llama",
+    "name": "M4 Max",
+    "kind": "llama",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "model": "replace-with-upstream-id",
+    "models": ["replace-with-upstream-id"],
+    "api_key_env": "",
+    "max_concurrent": 1,
+    "rpm": 0,
+    "monthly_usd": 0
+  }],
+  "pools": [{"name": "private", "strategy": "ordered", "members": ["my-mac-llama"]}]
+}
+```
+
+```sh
+curl --fail-with-body -X PUT http://127.0.0.1:11458/admin/config \
+  -H "Authorization: Bearer $(cat ~/.relaypool/admin.token)" \
+  -H 'Content-Type: application/json' --data-binary @config.json
+
+curl --fail-with-body http://127.0.0.1:11458/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"private","messages":[{"role":"user","content":"What hardware are you running on?"}]}'
+```
+
+Use `"stream":true` and `curl -N` for SSE. An OpenAI-compatible SDK can use the same base URL and pool name. A dummy SDK API key works with the default loopback setup. Set `RELAYPOOL_API_KEY` on the agent and configure that value in clients to require a local inference bearer. On shared operating-system accounts and multi-user machines, configure this before enabling paid resources.
+
+## Discover backend models
+
+Run `relaypool models --url http://127.0.0.1:8080` to list the chat model IDs advertised by a server. The command works before enrollment and while the daemon is running. Provide the origin, API base URL, or full models URL. For protected servers, use `--api-key-env NAME`. The Mac editor calls the authenticated local `POST /admin/models` endpoint for the same list. Save up to 256 distinct, ordered model IDs on one resource. The first selected ID is its configured default. All selected models share its resource ID, concurrency, rate allowance and budget. The router probes one catalog per resource and publishes the available subset in selection order. A missing default temporarily promotes the next available selected model. Clients can discover exact IDs and pool aliases at the router’s own `/v1/models` endpoint.
+
+## Enroll a contributor
+
+From a stopped agent, this command creates a resource and enrolls the WSL device under the account you choose in the browser. Replace the control origin, model ID and tailnet addresses. Bind the peer listener to a reachable Tailscale interface inside WSL or arrange forwarding from Windows. The locally running llama.cpp server can stay on loopback.
+
+```sh
+./relaypool enroll --control https://relay.example.com --name "RTX desktop" \
+  --llama-url http://127.0.0.1:8080/v1 --max-concurrent 1 \
+  --advertise http://desktop.your-tailnet.ts.net:11459 --listen 100.64.0.12:11459 --serve
+```
+
+Open the printed URL on any device, enter the short code, sign in and approve the named device. The Mac app can also start enrollment on a running daemon. A router-only device can omit the llama and advertisement flags. Each machine keeps its own device credential. To manage an installed Linux service, see the [project guide](../README.md).
+
+On first enrollment, the CLI selects a sole advertised chat model automatically. With several models, pass repeated options such as `--model qwen-small --model qwen-large` or choose `--all-models` to save the current catalog. Future catalog additions require another selection. Explicit IDs support setup while the backend is offline. Rerunning enrollment for the same URL preserves the existing resource ID and its pool references. With no selection flags, it keeps the previous selection. A still-valid device credential is reused. Supply `--api-key-env NAME` during enrollment and set the same variable in the running service environment for a protected backend.
+
+The advertised origin must be reachable by teammates. Use HTTP on Tailscale IPs or full `.ts.net` names. For public endpoints use HTTPS with a reverse proxy forwarding exclusively to the peer listener. A loopback advertisement works with a loopback development control plane. Never publish the local admin/inference listener. Prompts and completions travel directly between the router and contributor. The serving contributor can read any prompts you route to it.
+
+## Routing and health
+
+Model routing ignores differences in ASCII capitalization across backends. Each backend receives its advertised spelling. If one backend offers multiple case variants, use an exact spelling to select one there. Provider prefixes, punctuation, and quantization suffixes remain significant.
+
+- `GET /v1/models` lists `auto`, configured pool aliases and distinct exact model IDs available across the resources. Request `"model":"private"` to use each pool member’s first available selected model, or `"model":"qwen/large"` to use only resources serving that exact ID. Request `"model":"pool:private:qwen/large"` to restrict both the pool and the model. An exact-model request never silently falls back to a different model.
+- Pool aliases take precedence over an upstream ID with the same name. The `pool:<pool-name>:<exact ID>` form preserves all characters in the exact ID, including embedded colons. For an actual upstream model named `auto`, use `pool:auto:auto`. Discovery returns the qualified spelling for conflicting or reserved-prefix names.
+- Older single-model resource configurations load as one selected model. For new configurations, use `models` for the ordered selection and `model` for its first ID. Pools refer to stable resource IDs and remain local to each router.
+- `auto` chooses available hardware before OpenRouter. It ranks hardware by the fraction of occupied slots, with local compute preferred on ties. A custom `ordered` pool tries members in the configured order. `least_busy` sends concurrent work to the configured member with the lowest fraction of occupied slots and breaks ties by member order. Pick explicit members for model compatibility, privacy and quality requirements.
+- Each contributor enforces `max_concurrent` atomically across local clients and all peers. Set it to 1 for a desktop that saturates on one generation, or to the concurrency your upstream server supports. Valid explicit values are 1–1,024. An omitted or zero value selects 1 for llama.cpp and 4 for OpenRouter. Model entries for the same llama.cpp URL, or OpenRouter entries sharing one key, use the strictest configured limit for that backend.
+- A slot stays occupied through the response body, including streamed tokens. A saturated backend is skipped even in an ordered pool. Local clients receive HTTP 429 and `Retry-After: 1` when all available slots are busy. The contributor releases the slot when the upstream HTTP request ends or the client disconnects. Register each backend with one contributing agent. Other daemons and traffic that bypasses RelayPool are outside its slot count.
+- Capacity and in-flight counts are included in contribution heartbeats. While load changes, the agent coalesces updates on a two-second timer. The router prefers other members when a snapshot reports saturation. If every remote candidate appears occupied, it can ask a contributor directly in case a slot just freed.
+- Resources are probed via `GET /v1/models` every 15 seconds. Each selected ID is matched against the same catalog response. Contribution heartbeats advertise healthy endpoints. A sleeping host's heartbeat expires after 90 seconds. A connection refusal can trigger failover sooner. The local inventory also reports health failures and their cause.
+- Pre-stream retry covers connection establishment failures, HTTP 429/502/503/504 and OpenRouter 402/403. After response headers reach the client, a broken stream ends that request. Ambiguous transport losses do not replay a potentially billable prompt. Cancelling the local request cancels the upstream HTTP request.
+- Pause rejects new inference and withdraws contributions on the next heartbeat. Active requests may finish. The workload view keeps active calls and the latest 32 outcomes in memory. It stores pool and resource IDs, start time and outcome, without prompt or completion content.
+- Shared endpoints and metered providers accept text chat, client-defined function tools, tool choices, and assistant/tool history. The caller executes functions and returns their results. OpenRouter endpoint selection checks the requested tool capabilities and pricing. Shared requests support streaming, sampling, stop sequences and output length. Media, provider-hosted tools, custom provider options and arbitrary backend extensions are rejected on shared resources. Direct local llama.cpp routing forwards additional options supported by that server. The public compatibility surface is Chat Completions and model discovery.
+- Remote dispatch refreshes the team snapshot before sending a prompt. The contributor asks the Worker to validate the scoped ticket against current team membership on every new request. When the control plane is unavailable, local backends remain usable and cross-device requests fail closed.
+
+## OpenRouter limits
+
+Create a dedicated OpenRouter key for a single contributing agent. Set a monthly or lifetime credit limit and avoid extra paid processing in workspace defaults. Store the key as an environment variable accessible to the daemon. The Mac app can manage a referenced key in Keychain. An example resource is shown below.
+
+```json
+{
+  "id": "my-openrouter",
+  "name": "OpenRouter fallback",
+  "kind": "openrouter",
+  "base_url": "https://openrouter.ai/api/v1",
+  "model": "qwen/qwen3-32b",
+  "models": ["qwen/qwen3-32b"],
+  "api_key_env": "OPENROUTER_API_KEY",
+  "max_concurrent": 4,
+  "rpm": 6,
+  "monthly_usd": 5
+}
+```
+
+Before each paid request the agent checks the provider's key metadata. A missing, unfunded, uncapped or unverifiable key is ineligible. Its provider cap must be at or below the configured dollar amount. Provider-side counters can lag requests in flight. [OpenRouter key metadata](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key) · [OpenRouter spending-limit behavior](https://openrouter.ai/blog/tutorials/llm-cost-per-customer/)
+
+The agent also consults the live endpoint catalog for the exact model chosen for that request. It selects a uniquely pinnable provider endpoint with bounded text-token prices and a known context length. It rounds prices up, sets a provider allowlist and maximum prices on the outgoing request, disables provider fallback and plugins, and honors requested output limits up to the eligible endpoint’s maximum completion length and context length. When the client omits the limit, the default is up to 1,024. Unknown nonzero charges, tiered pricing and unsupported endpoints make a quote ineligible. This assumes the provider honors its advertised context, text-token prices and request constraints. [Provider routing rules](https://openrouter.ai/docs/guides/routing/provider-selection) · [Endpoint catalog](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model)
+
+**Local budget reservations are intentionally conservative.** Before sending the prompt, the agent reserves the price of the endpoint's **entire input context** plus the requested maximum output, rounded up to whole microdollars. It retains the full reservation for the current UTC date and the previous 32 UTC dates, including failures, cancellations and restarts. The amount shown as `reserved_usd` is a worst-case reservation, not a bill. A short prompt can exhaust this allowance while the provider still reports available credit. Check the OpenRouter dashboard for actual charges.
+
+Reservations are checked against both the configured resource ID and a hash of the key on this agent. Reusing a key across resources therefore shares the ledger. Every limited attempt consumes a rolling 60-second RPM slot. A process lock and atomic on-disk writes serialize concurrent workers. Other programs, devices using the same key, account fees, externally enabled paid features and administrator changes are outside this agent's local ledger. Use a dedicated key per contributor and keep its state directory intact.
+
+## Request analytics
+
+The local analytics endpoint and the Mac app track requests, routing attempts, timing, model/resource identifiers and reported token usage. Prompts and generated text are excluded. Team analytics uploads are **opt-in per device** through `share_analytics` in the agent configuration. Turning it on allows team members to see the model and resource names used for requests originating on that device. Contributor execution is recorded locally; the routing device owns the shared request event.
+
+Use `GET /admin/analytics?scope=local&hours=24&role=client` with the local admin Bearer token. Set `role=contributor` to inspect peer work, or use `scope=team` to view participating clients on the current team. The optional `pool`, `model`, and `resource` filters match display names. The daemon sends eligible events in retryable, deduplicated batches every ten seconds. Reports can lag while a device is offline.
+
+Latency is measured across routing attempts and response delivery. Time to first token is measured on streaming responses that contain a generated delta. Output throughput combines reported output tokens after the first one and time elapsed after that first delta. Sample counts identify which backends returned usage, cost, or timing data. The local streaming sampler bounds each event line to 128 KiB and non-streaming JSON observation to 1 MiB. Larger responses still pass through, with metrics unavailable when the sampler cannot read the relevant fields. Local retention is 30 days or 50,000 completed requests. Each report covers up to 10,000 matching records and lists the 60 most recent traces, with up to 32 routing attempts per trace. D1 team events expire after 30 days.
+
+## Administration
+
+```sh
+./relaypool status
+./relaypool config
+./relaypool pause
+./relaypool resume
+./relaypool invite
+./relaypool join INVITE_CODE
+./relaypool devices
+./relaypool revoke DEVICE_ID
+```
+
+A team invite moves the joining user's account and its devices to the inviter's team. The device list and revocation commands operate on your own account. Revocation prevents new authenticated requests from that device.
+
+The app and CLI use a local bearer in `~/.relaypool/admin.token`. `GET /admin/status` returns resource health, workload history, account team and global counts. `GET /admin/config` and `PUT /admin/config` read and replace the full config. Backend credentials are references to environment variables. A changed peer bind address takes effect on save, and an unavailable port causes the save to fail.
+
+Set `RELAYPOOL_HOME` to relocate the private state directory or `RELAYPOOL_LISTEN` to change the loopback host and port. Config, device identity, bearer, RPM history and budget reservations are owner-readable files. Keep the directory on a local filesystem that supports advisory locks and atomic rename. The admin API rejects browser-origin requests and non-loopback hostnames.
+
+Run `go test -race ./...` for routing, streaming, authentication, distribution and accounting tests.
