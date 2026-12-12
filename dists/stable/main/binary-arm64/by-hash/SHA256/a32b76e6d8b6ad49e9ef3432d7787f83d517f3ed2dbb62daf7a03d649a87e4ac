@@ -1,0 +1,16 @@
+Package: relaypool
+Version: 0.2.7-1
+Architecture: arm64
+Maintainer: RelayPool <packages@jxh.io>
+Depends: ca-certificates
+Filename: pool/0.2.7/relaypool_0.2.7-1_arm64.deb
+Size: 5015796
+MD5sum: df3e1de872285c17993d40d926f88818
+SHA1: 7317b31329b8b837a53158c0195cd47aace6af5c
+SHA256: 47e78e03c8d745b7a956be18b5be32d6bf72520f459bd39a83bd926eafd61017
+Section: net
+Priority: optional
+Homepage: https://github.com/jhead/relaypool
+Description: Local inference router for shared model backends
+ Includes the RelayPool CLI and a systemd user service.
+
