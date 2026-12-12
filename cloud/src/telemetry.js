@@ -114,7 +114,9 @@ export async function analytics(request, env, device) {
   // The sample query excludes attempt JSON, which can be large on a busy team.
   const sample = "WITH sample AS (SELECT started_ms,pool,model,resource,status,duration_ms,ttft_ms,input_tokens,output_tokens,cost_usd,fallback,busy_skips"
     + where + order + " LIMIT " + MAX_ROWS + ")";
-  const seriesQuery = " SELECT MIN(23,(started_ms-?)/?) AS bucket,COUNT(*) AS requests,SUM(status='error') AS failed,"
+  // D1 can bind millisecond values as REAL. Group by an integer index and
+  // include an event exactly at the report end in the final bucket.
+  const seriesQuery = " SELECT MIN(23,CAST((started_ms-?)/? AS INTEGER)) AS bucket,COUNT(*) AS requests,SUM(status='error') AS failed,"
     + "COALESCE(SUM(output_tokens),0) AS output_tokens FROM sample GROUP BY bucket";
   const [membership, summary, histogram, byModel, byResource, byPool, recent, overflow] = await env.DB.batch([
     db(env, MEMBERSHIP, device.id), db(env, sample + summaryQuery(), ...bindings),

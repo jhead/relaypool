@@ -230,12 +230,12 @@ test("team reporting is idempotent, private, filtered and content-free", async t
     return r.json();
   };
   const started = offset => new Date(Date.now()-offset).toISOString();
-  const success = { id:"one", started_at:started(2000), role:"client", pool:"research", model:"fast", resource:"RTX",
+  const success = { id:"one", started_at:started(150*60000), role:"client", pool:"research", model:"fast", resource:"RTX",
     status:"success", http_status:200, duration_ms:100, ttft_ms:25, input_tokens:10, output_tokens:6, cost_usd:0.02,
     prompt:"do-not-store", attempts:[
       { resource:"Mac", model:"fast", status:429, reason:"capacity", duration_ms:2, error:"do-not-store" },
       { resource:"RTX", model:"fast", status:200, reason:"completed", duration_ms:98 }] };
-  const failed = { ...success, id:"two", started_at:started(1000), status:"error", http_status:503, duration_ms:300,
+  const failed = { ...success, id:"two", started_at:started(135*60000), status:"error", http_status:503, duration_ms:300,
     ttft_ms:null, input_tokens:null, output_tokens:null, cost_usd:null, resource:"", attempts:[] };
   const cancelled = { ...failed, id:"three", started_at:started(500), status:"cancelled", resource:"Mac", model:"slow",
     pool:"other", duration_ms:200, ttft_ms:50, http_status:499, input_tokens:null, output_tokens:0, cost_usd:0 };
@@ -255,6 +255,10 @@ test("team reporting is idempotent, private, filtered and content-free", async t
     usage_samples:2,input_samples:1,output_samples:2,cost_usd:0.02,cost_samples:2,latency_p50_ms:200,latency_p95_ms:300,ttft_p50_ms:25,ttft_p95_ms:50,ttft_samples:2,throughput_samples:1,output_tokens_per_second:5000/75 });
   assert.equal(all.series.length,24);
   assert.equal(all.series.reduce((n,b)=>n+b.requests,0),3);
+  assert.equal(all.series[21].requests,2);
+  assert.equal(all.series[21].failed,1);
+  assert.equal(all.series[21].output_tokens,6);
+  assert.equal(all.series[23].requests,1);
   assert.equal(all.by_model[0].name,"fast");
   assert.equal(all.by_model[0].latency_p95_ms,300);
   assert.equal(all.by_model.find(group => group.name === "slow").output_samples,1);
