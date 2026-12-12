@@ -34,10 +34,6 @@ private func duration(_ milliseconds: Double?) -> String {
         : String(format: "%.2f s", milliseconds / 1000)
 }
 
-private func timestamp(_ raw: String) -> Date? {
-    (try? Date(raw, strategy: .iso8601)) ?? (try? Date(raw, strategy: .iso8601.time(includingFractionalSeconds: true)))
-}
-
 private struct Metric: View {
     let title: String
     let value: String
@@ -223,7 +219,7 @@ struct AnalyticsPage: View {
                             Image(systemName: sync.enabled ? "arrow.up.circle" : "pause.circle")
                             Text(sync.enabled ? "Sharing on this device" : "Sharing off on this device")
                             if sync.pending > 0 { Text("· \(sync.pending) awaiting upload") }
-                            if let raw = sync.last_upload_at, let date = timestamp(raw) {
+                            if let raw = sync.last_upload_at, let date = RouterTimestamp.parse(raw) {
                                 Text("· Last upload " + date.formatted(date: .abbreviated, time: .shortened))
                             }
                         }
@@ -493,7 +489,7 @@ private struct VolumeChart: View {
     init(buckets: [ReportBucket], hours: Int) {
         self.hours = hours
         let ordered = buckets.compactMap { bucket in
-            timestamp(bucket.start).map { (date: $0, bucket: bucket) }
+            RouterTimestamp.parse(bucket.start).map { (date: $0, bucket: bucket) }
         }.sorted { $0.date < $1.date }
         points = ordered
         let intervals = zip(ordered.dropFirst(), ordered).map { $0.date.timeIntervalSince($1.date) }
@@ -570,7 +566,7 @@ private struct TraceDetails: View {
                 Section {
                     row("Request ID", trace.id)
                     row("Status", trace.status.capitalized + (trace.http_status > 0 ? " · HTTP \(trace.http_status)" : ""))
-                    if let when = timestamp(trace.started_at) { row("Started", when.formatted(date: .abbreviated, time: .standard)) }
+                    if let when = RouterTimestamp.parse(trace.started_at) { row("Started", when.formatted(date: .abbreviated, time: .standard)) }
                     row("Pool", trace.pool)
                     row("Resource", trace.resource)
                     row("Model", trace.model)

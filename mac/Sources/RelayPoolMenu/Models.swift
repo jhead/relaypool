@@ -192,7 +192,19 @@ struct ReachabilityResult: Decodable {
     }
 
     var checkedDate: Date? {
-        (try? Date(checked_at, strategy: .iso8601.time(includingFractionalSeconds: true)))
-            ?? (try? Date(checked_at, strategy: .iso8601))
+        RouterTimestamp.parse(checked_at)
+    }
+}
+
+enum RouterTimestamp {
+    private static let seconds = ISO8601DateFormatter()
+    private static let fractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    static func parse(_ value: String) -> Date? {
+        fractional.date(from: value) ?? seconds.date(from: value)
     }
 }

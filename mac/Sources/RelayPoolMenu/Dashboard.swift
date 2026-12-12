@@ -235,7 +235,7 @@ struct Overview: View {
                             }
                             Spacer()
                             Text(item.status.capitalized).font(.callout)
-                            if let date = (try? Date(item.started_at, strategy: .iso8601)) ?? (try? Date(item.started_at, strategy: .iso8601.time(includingFractionalSeconds: true))) {
+                            if let date = RouterTimestamp.parse(item.started_at) {
                                 Text(date, style: .time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                     .help(date.formatted(date: .abbreviated, time: .standard))
                             }
