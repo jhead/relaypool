@@ -15,6 +15,7 @@ final class Router: ObservableObject {
     @Published private(set) var status: RouterStatus?
     @Published private(set) var config: RouterConfig?
     @Published private(set) var connection = "Starting router…"
+    @Published private(set) var isConnecting = true
     @Published private(set) var managed = false
     @Published var notice: String?
     @Published var enrollment: Enrollment?
@@ -36,13 +37,16 @@ final class Router: ObservableObject {
     private let session: URLSession
     private let home: URL
     private var child: Process?
+    private var helperLaunch: Task<Void, Never>?
     private var refreshLoop: Task<Void, Never>?
     private var refreshing = false
     var resources: [InventoryResource] { status?.resources ?? [] }
     var online: [InventoryResource] { resources.filter(\.online) }
     var workloads: [Workload] { status?.workloads ?? [] }
     var stateText: String {
-        guard let status else { return "Disconnected" }
+        guard let status else {
+            return isConnecting ? "Connecting" : "Disconnected"
+        }
         return status.paused ? "Paused" : "Running"
     }
     var endpoint: String { status?.endpoint ?? "http://127.0.0.1:11458/v1" }
@@ -68,7 +72,7 @@ final class Router: ObservableObject {
         refreshLoop = Task { [weak self] in
             guard let self else { return }
             await self.refresh()
-            if self.status == nil { self.startHelper() }
+            if !Task.isCancelled, self.status == nil { self.startHelper() }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(self.status == nil ? 1.5 : 3))
                 guard !Task.isCancelled else { break }
@@ -78,41 +82,58 @@ final class Router: ObservableObject {
     }
 
     func stop() {
+        helperLaunch?.cancel()
+        helperLaunch = nil
         refreshLoop?.cancel()
         refreshLoop = nil
         if let child, child.isRunning { child.terminate() }
     }
 
     func startHelper() {
-        guard child?.isRunning != true else { return }
+        guard helperLaunch == nil, child?.isRunning != true else { return }
         let binary = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/relaypool")
         guard FileManager.default.isExecutableFile(atPath: binary.path) else {
+            isConnecting = false
             connection = "Start relaypool serve, or open the packaged RelayPool app."
             return
         }
-        do {
-            let process = Process()
-            process.executableURL = binary
-            process.arguments = ["serve"]
-            process.environment = ProcessInfo.processInfo.environment.merging(try Secrets.environment()) { _, key in key }
-            // The app should never block its helper by leaving an unread output pipe.
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            process.terminationHandler = { [weak self] ended in
-                Task { @MainActor in
-                    guard let self, self.child === ended else { return }
-                    self.child = nil
-                    self.managed = false
-                    if ended.terminationStatus != 0, self.status == nil {
-                        self.connection = "The local router exited. Run relaypool serve in Terminal for details."
-                    }
+        isConnecting = true
+        connection = "Starting router…"
+        helperLaunch = Task {
+            defer { helperLaunch = nil }
+            do {
+                let environment = try await Secrets.environment()
+                guard !Task.isCancelled, status == nil else { return }
+                try launchHelper(binary, environment: environment)
+            } catch {
+                isConnecting = false
+                connection = error.localizedDescription
+            }
+        }
+    }
+
+    private func launchHelper(_ binary: URL, environment: [String: String]) throws {
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = ["serve"]
+        process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, key in key }
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { [weak self] ended in
+            Task { @MainActor in
+                guard let self, self.child === ended else { return }
+                self.child = nil
+                self.managed = false
+                if ended.terminationStatus != 0, self.status == nil {
+                    self.isConnecting = false
+                    self.connection = "The local router exited. Run relaypool serve in Terminal for details."
                 }
             }
-            try process.run()
-            child = process
-            managed = true
-            connection = "Connecting to local router…"
-        } catch { connection = error.localizedDescription }
+        }
+        try process.run()
+        child = process
+        managed = true
+        connection = "Connecting to local router…"
     }
 
     func restartManaged() async {
@@ -130,7 +151,12 @@ final class Router: ObservableObject {
 
     private func request(_ path: String, method: String = "GET", body: Data? = nil, query: [URLQueryItem] = []) async throws -> Data {
         let token: String
-        do { token = try String(contentsOf: home.appendingPathComponent("admin.token"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) }
+        let tokenFile = home.appendingPathComponent("admin.token")
+        do {
+            token = try await Task.detached {
+                try String(contentsOf: tokenFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+            }.value
+        }
         catch { throw LocalError.message("Waiting for the local router to create its admin token.") }
         var components = URLComponents(url: adminBase.appendingPathComponent("admin/" + path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
@@ -155,10 +181,12 @@ final class Router: ObservableObject {
             let next = try JSONDecoder().decode(RouterStatus.self, from: await request("status"))
             if next.enrolled { enrollment = nil }
             status = next
+            isConnecting = false
             connection = "Connected"
             config = try JSONDecoder().decode(RouterConfig.self, from: await request("config"))
         } catch {
-            if status != nil || connection == "Connected" || connection == "Starting router…" {
+            isConnecting = helperLaunch != nil
+            if !isConnecting && (status != nil || ["Connected", "Starting router…", "Connecting to local router…"].contains(connection)) {
                 connection = error.localizedDescription
             }
             status = nil

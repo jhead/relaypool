@@ -1,23 +1,29 @@
 import SwiftUI
 
 enum Ink {
-    static func shade(_ light: UInt32, _ dark: UInt32) -> Color {
+    static func shade(_ light: UInt32, _ dark: UInt32, contrastLight: UInt32? = nil, contrastDark: UInt32? = nil) -> Color {
         func color(_ rgb: UInt32) -> NSColor {
             NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
                     green: CGFloat((rgb >> 8) & 255) / 255,
                     blue: CGFloat(rgb & 255) / 255, alpha: 1)
         }
         return Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? color(dark) : color(light)
+            switch appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua, .darkAqua, .aqua]) {
+            case .accessibilityHighContrastDarkAqua: return color(contrastDark ?? dark)
+            case .accessibilityHighContrastAqua: return color(contrastLight ?? light)
+            case .darkAqua: return color(dark)
+            default: return color(light)
+            }
         })
     }
 
-    static let canvas = shade(0xf3f5f3, 0x141a19)
-    static let card = shade(0xffffff, 0x202725)
-    static let line = shade(0xdde3df, 0x35403c)
-    static let teal = shade(0x026454, 0x70d5b1)
-    static let soft = shade(0xe5f3ec, 0x203d31)
-    static let warning = shade(0x91571c, 0xe8b378)
+    static let canvas = shade(0xf4f5f4, 0x1c1e1d)
+    static let card = shade(0xfefefd, 0x292b2a)
+    static let line = shade(0xd8dcd9, 0x444946, contrastLight: 0x868f89, contrastDark: 0x828c86)
+    static let teal = shade(0x076857, 0x7dddc4, contrastLight: 0x044e40, contrastDark: 0x9aefda)
+    static let soft = shade(0xe2f2eb, 0x253d34)
+    static let endpointTint = shade(0xcde9dd, 0x274a40)
+    static let warning = shade(0x95591c, 0xf2bb7b, contrastLight: 0x75420c, contrastDark: 0xffd4a3)
 }
 
 struct BrandMark: View {
@@ -49,14 +55,22 @@ struct StatusDot: View {
     }
 }
 
+extension View {
+    func panelSurface() -> some View {
+        let surface = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return background(Ink.card)
+            .clipShape(surface)
+            .overlay { surface.strokeBorder(Ink.line, lineWidth: 0.8).allowsHitTesting(false) }
+    }
+}
+
 struct Panel<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) { content }
+        VStack(alignment: .leading, spacing: 7) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(18)
-            .background(Ink.card, in: RoundedRectangle(cornerRadius: 13))
-            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Ink.line, lineWidth: 0.8))
+            .padding(16)
+            .panelSurface()
     }
 }
 
@@ -66,14 +80,15 @@ struct EmptyMessage: View {
     let message: String
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: icon).font(.system(size: 21, weight: .light))
-                .foregroundStyle(Ink.teal).frame(width: 44, height: 44)
-                .background(Ink.soft, in: RoundedRectangle(cornerRadius: 11))
+            Image(systemName: icon).font(.system(size: 18, weight: .medium))
+                .foregroundStyle(.secondary).frame(width: 38, height: 38)
+                .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline)
                 Text(message).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-        }.padding(.vertical, 5)
+        }.padding(.vertical, 3).accessibilityElement(children: .combine)
     }
 }
 
@@ -82,9 +97,15 @@ struct SectionTitle: View {
     var count: Int? = nil
     var body: some View {
         HStack(spacing: 8) {
-            Text(title).font(.system(size: 17, weight: .semibold))
-            if let count { Text("\(count)").monospacedDigit().foregroundStyle(.secondary).font(.callout) }
+            Text(title).font(.title3.weight(.semibold))
+            if let count {
+                Text(count.formatted()).font(.caption.weight(.medium)).monospacedDigit()
+                    .foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(.quaternary.opacity(0.65), in: Capsule())
+            }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

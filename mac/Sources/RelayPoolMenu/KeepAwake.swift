@@ -269,11 +269,16 @@ struct KeepAwakeControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-            Toggle("Prevent idle sleep", isOn: Binding(get: { wake.idle || wake.lid == .on }, set: wake.setIdle))
+            Toggle(isOn: Binding(get: { wake.idle || wake.lid == .on }, set: wake.setIdle)) {
+                Label("Prevent idle sleep", systemImage: "sun.max").frame(maxWidth: .infinity, alignment: .leading)
+            }
                 .disabled(wake.lid == .on)
                 .help("Prevent idle system sleep while RelayPool runs. The display can turn off.")
             if wake.portable {
-                Toggle("Keep awake with lid closed", isOn: Binding(get: { wake.lid == .on || wake.lid == .external }, set: wake.setLid))
+                Toggle(isOn: Binding(get: { wake.lid == .on || wake.lid == .external }, set: wake.setLid)) {
+                    Label("Keep awake with lid closed", systemImage: "laptopcomputer")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                     .disabled([.authorizing, .stopping, .external, .unknown].contains(wake.lid))
                 Group {
                     switch wake.lid {

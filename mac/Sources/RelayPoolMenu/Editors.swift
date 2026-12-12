@@ -3,6 +3,7 @@ import SwiftUI
 private struct SheetFrame<Fields: View>: View {
     let title: String
     let saveTitle: String
+    var idealHeight: CGFloat = 520
     let valid: Bool
     let save: () async throws -> Void
     @ViewBuilder var fields: Fields
@@ -11,14 +12,17 @@ private struct SheetFrame<Fields: View>: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.title2.weight(.semibold)).padding(20)
+            Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 22).padding(.vertical, 16)
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 15) { fields }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(20)
-            }
+            Form { fields }
+                .formStyle(.grouped)
+                .disabled(saving)
             if let error {
-                Text(error).font(.callout).foregroundStyle(Ink.warning).padding(.horizontal, 20).padding(.bottom, 8)
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(Ink.warning).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20).padding(.vertical, 8)
             }
             Divider()
             HStack {
@@ -26,6 +30,7 @@ private struct SheetFrame<Fields: View>: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
                 Button(saveTitle) {
+                    error = nil
                     saving = true
                     Task {
                         do { try await save(); dismiss() }
@@ -34,7 +39,10 @@ private struct SheetFrame<Fields: View>: View {
                     }
                 }.keyboardShortcut(.defaultAction).disabled(!valid || saving)
             }.padding(15)
-        }.frame(width: 490, height: 515).tint(Ink.teal).interactiveDismissDisabled(saving)
+        }
+        .frame(minWidth: 420, idealWidth: 490, maxWidth: 640, minHeight: 320, idealHeight: idealHeight, maxHeight: 760)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .tint(Ink.teal).interactiveDismissDisabled(saving)
     }
 }
 
@@ -43,8 +51,8 @@ private struct Field<Control: View>: View {
     @ViewBuilder var control: Control
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.callout.weight(.semibold))
-            control
+            Text(title).font(.callout.weight(.semibold)).accessibilityHidden(true)
+            control.labelsHidden().accessibilityLabel(title)
         }
     }
 }
@@ -56,7 +64,7 @@ struct AddResourceButton: View {
     var body: some View {
         Button { draft = Backend() } label: { Label("Add resource", systemImage: "plus") }
             .fixedSize()
-            .help("Configure an inference resource on this Mac")
+            .help("Add a backend that this Mac will route requests to")
             .sheet(item: $draft) { BackendEditor(router: router, initial: $0) }
     }
 }
@@ -67,69 +75,96 @@ struct DevicePage: View {
     @State private var sharing = false
     @State private var removing: Backend?
     var body: some View {
-        Panel { KeepAwakeControls(wake: router.wake) }
         if let config = router.config {
             Panel {
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Label(config.device_name, systemImage: "laptopcomputer").font(.headline)
-                        Text(config.contribute ? "Sharing configured resources with your team" : "Resources on this device are private")
-                            .font(.callout).foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        deviceIdentity(config)
+                        Spacer(minLength: 6)
+                        sharingButton
                     }
-                    Spacer()
-                    Button("Sharing settings") { sharing = true }
+                    VStack(alignment: .leading, spacing: 12) {
+                        deviceIdentity(config)
+                        sharingButton
+                    }
                 }
             }
-            SectionTitle(title: "Configured resources", count: config.resources.count)
+            Panel { KeepAwakeControls(wake: router.wake) }
+            SectionTitle(title: "Routed through this Mac", count: config.resources.count)
             Panel {
                 if config.resources.isEmpty {
-                    EmptyMessage(icon: "cpu", title: "Add an inference backend", message: "Connect a running llama.cpp server or a capped OpenRouter key.")
+                    EmptyMessage(icon: "cpu", title: "No configured resources", message: "Add a running llama.cpp server or a capped OpenRouter key to use this Mac for inference.")
                 } else {
                     ForEach(Array(config.resources.enumerated()), id: \.element.id) { index, backend in
                         if index > 0 { Divider().padding(.vertical, 8) }
-                        HStack {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(backend.name).font(.headline)
-                                ResourceModelsButton(models: backend.models, configured: true)
-                                let live = router.resources.first { $0.id == backend.id }
-                                Text("Concurrent requests: \(backend.concurrentLimit)").font(.caption).foregroundStyle(.secondary)
-                                if backend.kind == "openrouter" {
-                                    Text("\(backend.rpm) requests per minute").font(.caption).foregroundStyle(.secondary)
-                                    SpendReservation(reserved: live?.reserved_usd, ceiling: backend.monthly_usd)
-                                }
-                                if let detail = live?.detail, !detail.isEmpty {
-                                    Text(detail).font(.caption).foregroundStyle(Ink.warning)
-                                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                                }
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Image(systemName: backend.kind == "openrouter" ? "cloud" : "cpu")
+                                    .foregroundStyle(Ink.teal).accessibilityHidden(true)
+                                Text(backend.name).font(.headline).lineLimit(2).help(backend.name)
+                                Spacer(minLength: 0)
+                                Button("Edit") { editing = backend }
+                                    .accessibilityLabel("Edit " + backend.name)
+                                Menu {
+                                    Button("Remove resource", role: .destructive) { removing = backend }
+                                } label: { Image(systemName: "ellipsis.circle") }
+                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                .accessibilityLabel("Options for " + backend.name)
                             }
-                            Spacer()
-                            Button("Edit") { editing = backend }
-                            Menu {
-                                Button("Remove resource", role: .destructive) { removing = backend }
-                            } label: { Image(systemName: "ellipsis") }
-                            .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Resource options")
+                            ResourceModelsButton(models: backend.models, configured: true)
+                            let live = router.resources.first { $0.id == backend.id }
+                            HStack(spacing: 8) {
+                                Text(backend.kind == "openrouter" ? "OpenRouter" : "llama.cpp")
+                                Text("·").accessibilityHidden(true)
+                                Text(backend.concurrentLimit == 1 ? "1 concurrent request" : "\(backend.concurrentLimit) concurrent requests")
+                            }.font(.caption).foregroundStyle(.secondary)
+                            if backend.kind == "openrouter" {
+                                Text("\(backend.rpm) requests per minute").font(.caption).foregroundStyle(.secondary)
+                                SpendReservation(reserved: live?.reserved_usd, ceiling: backend.monthly_usd)
+                            }
+                            if let detail = live?.detail, !detail.isEmpty {
+                                Label(detail, systemImage: "exclamationmark.circle")
+                                    .font(.caption).foregroundStyle(Ink.warning)
+                                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            }
                         }
                     }
                 }
             }
-            Text("GPU inference runs in your llama.cpp server. RelayPool routes requests to its OpenAI-compatible endpoint.")
-                .font(.callout).foregroundStyle(.secondary)
-                .sheet(item: $editing) { BackendEditor(router: router, initial: $0) }
-                .sheet(isPresented: $sharing) { SharingEditor(router: router, initial: config) }
-                .confirmationDialog("Remove this resource?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { backend in
-                    Button("Remove " + backend.name, role: .destructive) {
-                        router.act {
-                            try await router.edit {
-                                if let pool = $0.pools.first(where: { $0.members.contains(backend.id) }) {
-                                    throw LocalError.message("Remove this resource from the pool “\(pool.name)” first.")
-                                }
-                                $0.resources.removeAll { $0.id == backend.id }
+            .sheet(item: $editing) { BackendEditor(router: router, initial: $0) }
+            .sheet(isPresented: $sharing) { SharingEditor(router: router, initial: config) }
+            .confirmationDialog("Remove this resource?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { backend in
+                Button("Remove " + backend.name, role: .destructive) {
+                    router.act {
+                        try await router.edit {
+                            if let pool = $0.pools.first(where: { $0.members.contains(backend.id) }) {
+                                throw LocalError.message("Remove this resource from the pool “\(pool.name)” first.")
                             }
+                            $0.resources.removeAll { $0.id == backend.id }
                         }
                     }
                 }
+            }
         }
     }
+    private var sharingButton: some View {
+        Button("Sharing settings…") { sharing = true }.fixedSize()
+    }
+
+    private func deviceIdentity(_ config: RouterConfig) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "laptopcomputer").font(.title2)
+                .foregroundStyle(Ink.teal).frame(width: 38, height: 38)
+                .background(Ink.soft, in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(config.device_name).font(.headline).lineLimit(2).help(config.device_name)
+                Text(config.contribute ? "Teammates can use these resources while this Mac is online." : "Only clients of this Mac’s router can use these resources.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
 }
 
 private struct BackendEditor: View {
@@ -187,7 +222,7 @@ private struct BackendEditor: View {
     }
 
     @ViewBuilder private var modelField: some View {
-        Field(title: "Models") {
+        Section("Models") {
             HStack {
                 Button(inProgress ? "Finding models…" : "Find models") {
                     approvedTarget = target
@@ -209,73 +244,102 @@ private struct BackendEditor: View {
             await loadCatalog(Lookup(target: target, refresh: refreshNumber))
         }
     }
-    init(router: Router, initial: Backend) { self.router = router; _backend = State(initialValue: initial) }
+    init(router: Router, initial: Backend) {
+        self.router = router
+        _backend = State(initialValue: initial)
+        title = router.config?.resources.contains(where: { $0.id == initial.id }) == true
+            ? "Edit inference resource" : "Add inference resource"
+    }
+
+    private let title: String
+    private var valid: Bool {
+        !backend.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !backend.models.isEmpty && backend.models.count <= Backend.modelLimit &&
+        !backend.base_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    @MainActor private func save() async throws {
+        let restart = !key.isEmpty
+        if restart {
+            guard router.managed else { throw LocalError.message("Set the key in the environment of the router you started from Terminal.") }
+            try await Secrets.put(key, account: backend.api_key_env)
+        }
+        var saved = backend
+        if catalogTarget == target, let catalog { saved.base_url = catalog.base_url }
+        try await router.edit {
+            if let index = $0.resources.firstIndex(where: { $0.id == saved.id }) { $0.resources[index] = saved }
+            else { $0.resources.append(saved) }
+        }
+        if restart { await router.restartManaged() }
+    }
+
+    private func changeProvider(_ value: String) {
+        backend.setModels([])
+        automaticModel = nil
+        userEditedModels = false
+        if value == "openrouter" {
+            backend.base_url = "https://openrouter.ai/api/v1"
+            backend.max_concurrent = 4
+            backend.rpm = 10
+            backend.monthly_usd = 5
+            if backend.api_key_env.isEmpty { backend.api_key_env = "RELAYPOOL_BACKEND_" + backend.id.replacingOccurrences(of: "-", with: "").uppercased() }
+        } else {
+            backend.base_url = "http://127.0.0.1:8080/v1"
+            backend.max_concurrent = 1
+            backend.monthly_usd = 0
+            backend.rpm = 0
+            backend.api_key_env = ""
+            key = ""
+        }
+    }
+
     var body: some View {
-        SheetFrame(title: "Inference resource", saveTitle: "Save resource",
-                   valid: !backend.name.isEmpty && !backend.models.isEmpty && backend.models.count <= Backend.modelLimit && !backend.base_url.isEmpty) {
-            let restart = !key.isEmpty
-            if restart {
-                guard router.managed else { throw LocalError.message("Set the key in the environment of the router you started from Terminal.") }
-                try Secrets.put(key, account: backend.api_key_env)
+        SheetFrame(title: title, saveTitle: "Save resource", idealHeight: 570, valid: valid, save: save) {
+            Section {
+                Picker("Provider", selection: $backend.kind) {
+                    Text("llama.cpp").tag("llama")
+                    Text("OpenRouter").tag("openrouter")
+                }.pickerStyle(.segmented)
+                .onChange(of: backend.kind) { _, value in changeProvider(value) }
+                TextField("Display name", text: $backend.name, prompt: Text("e.g. MacBook Pro"))
+                Field(title: "Backend URL") {
+                    TextField("http://127.0.0.1:8080/v1", text: $backend.base_url)
+                        .textFieldStyle(.roundedBorder)
+                }
+            } header: { Text("Connection") } footer: {
+                Text("This Mac connects to the backend. If you share it, teammates’ requests pass through this Mac, even for Tailscale and OpenRouter endpoints.")
             }
-            var saved = backend
-            if catalogTarget == target, let catalog { saved.base_url = catalog.base_url }
-            try await router.edit {
-                if let index = $0.resources.firstIndex(where: { $0.id == saved.id }) { $0.resources[index] = saved }
-                else { $0.resources.append(saved) }
-            }
-            if restart { await router.restartManaged() }
-        } fields: {
-            Picker("Provider", selection: $backend.kind) {
-                Text("llama.cpp").tag("llama"); Text("OpenRouter").tag("openrouter")
-            }.pickerStyle(.segmented)
-            .onChange(of: backend.kind) { _, value in
-                backend.setModels([])
-                automaticModel = nil
-                userEditedModels = false
-                if value == "openrouter" {
-                    backend.base_url = "https://openrouter.ai/api/v1"
-                    backend.max_concurrent = 4
-                    backend.rpm = 10
-                    backend.monthly_usd = 5
-                    if backend.api_key_env.isEmpty { backend.api_key_env = "RELAYPOOL_BACKEND_" + backend.id.replacingOccurrences(of: "-", with: "").uppercased() }
-                } else {
-                    backend.base_url = "http://127.0.0.1:8080/v1"
-                    backend.max_concurrent = 1
-                    backend.monthly_usd = 0
-                    backend.rpm = 0
-                    backend.api_key_env = ""
-                    key = ""
+            Section("Credentials") {
+                Field(title: "API key environment variable") {
+                    TextField("Optional for llama.cpp", text: $backend.api_key_env).textFieldStyle(.roundedBorder)
+                }
+                if router.managed, !backend.api_key_env.isEmpty {
+                    Field(title: "Backend key in Keychain") {
+                        SecureField("Leave blank to keep existing key", text: $key).textFieldStyle(.roundedBorder)
+                    }
+                    Text("Saving a key restarts this app’s router and interrupts active requests. Keychain variables must begin with RELAYPOOL_BACKEND_.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Field(title: "Display name") { TextField("e.g. MacBook Pro", text: $backend.name) }
-            Field(title: "Backend URL") { TextField("http://127.0.0.1:8080/v1", text: $backend.base_url) }
             modelField
-            Field(title: "API key environment variable") { TextField("Optional for llama.cpp", text: $backend.api_key_env) }
-            if router.managed, !backend.api_key_env.isEmpty {
-                Field(title: "Save a backend key in Keychain") { SecureField("Leave blank to keep existing key", text: $key) }
-                Text("Saving a key restarts this app’s router and interrupts active requests. Keychain variables must begin with RELAYPOOL_BACKEND_.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Field(title: "Simultaneous request limit") {
-                HStack {
-                    TextField("Concurrent requests", value: $backend.concurrentLimit, format: .number).frame(width: 65)
+            Section("Request limits") {
+                LabeledContent("Simultaneous requests") {
+                    TextField("Concurrent requests", value: $backend.concurrentLimit, format: .number)
+                        .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 65)
                     Stepper("Concurrent requests", value: $backend.concurrentLimit, in: 1...1024).labelsHidden()
                 }
                 Text(backend.kind == "llama" ? "Match your llama.cpp server’s parallel slots. Other requests spill over to eligible pool members." : "Limits concurrent paid requests across local and team clients.")
                     .font(.caption).foregroundStyle(.secondary)
-            }
-            Field(title: "Requests per minute") {
-                TextField("Requests per minute", value: $backend.rpm, format: .number).frame(maxWidth: 120)
-            }
-            if backend.kind == "openrouter" {
-                Field(title: "Local spending ceiling (USD)") {
-                    TextField("Monthly ceiling", value: $backend.monthly_usd, format: .number).frame(maxWidth: 120)
+                TextField("Requests per minute", value: $backend.rpm, format: .number)
+                if backend.kind == "openrouter" {
+                    TextField("Local spending ceiling (USD)", value: $backend.monthly_usd, format: .number)
+                    Text("Create a dedicated OpenRouter key with a monthly or non-resetting credit limit at or below this ceiling.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    DisclosureGroup("How reservations work") {
+                        Text("Each request reserves the provider’s full input context plus the requested output limit. Holds persist through failure or cancellation and remain in the ledger for the request’s UTC date and the next 32 UTC dates. A cheaper model can fit a smaller ceiling.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                Text("Create a dedicated OpenRouter key with a monthly or non-resetting credit limit at or below this ceiling.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Text("Each request reserves the provider’s full input context plus the requested output limit. Holds persist through failure or cancellation and remain in the ledger for the request’s UTC date and the next 32 UTC dates. A cheaper model can fit a smaller ceiling.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -286,7 +350,7 @@ private struct SharingEditor: View {
     @State private var value: RouterConfig
     init(router: Router, initial: RouterConfig) { self.router = router; _value = State(initialValue: initial) }
     var body: some View {
-        SheetFrame(title: "Device sharing", saveTitle: "Save settings", valid: !value.device_name.isEmpty) {
+        SheetFrame(title: "Device sharing", saveTitle: "Save settings", idealHeight: 405, valid: !value.device_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
             try await router.edit {
                 $0.device_name = value.device_name
                 $0.contribute = value.contribute
@@ -294,14 +358,24 @@ private struct SharingEditor: View {
                 $0.advertise_url = value.advertise_url
             }
         } fields: {
-            Field(title: "Device name") { TextField("Device name", text: $value.device_name) }
-            Toggle("Contribute resources to my team", isOn: $value.contribute)
-            Text("Team devices connect directly to the sharing address. Keep the local inference endpoint on loopback.")
-                .font(.callout).foregroundStyle(.secondary)
+            Section("Device") {
+                TextField("Device name", text: $value.device_name)
+                Toggle("Share resources with my team", isOn: $value.contribute)
+                    .toggleStyle(.switch)
+                Text("Teammates reach these backends through this Mac’s router. They lose access when it goes offline.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if value.contribute {
-                Field(title: "Listen address") { TextField("e.g. 100.64.0.10:11459", text: $value.peer_listen) }
-                Field(title: "Address reachable by teammates") { TextField("e.g. http://100.64.0.10:11459", text: $value.advertise_url) }
-                Text("Use your Tailscale address or an HTTPS reverse proxy.").font(.caption).foregroundStyle(.secondary)
+                Section("Team connection") {
+                    Field(title: "Listen address") {
+                        TextField("e.g. 100.64.0.10:11459", text: $value.peer_listen).textFieldStyle(.roundedBorder)
+                    }
+                    Field(title: "Address reachable by teammates") {
+                        TextField("e.g. http://100.64.0.10:11459", text: $value.advertise_url).textFieldStyle(.roundedBorder)
+                    }
+                    Text("Use your Tailscale address or an HTTPS reverse proxy. Keep the local inference endpoint on loopback.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -330,20 +404,24 @@ struct PoolsPage: View {
             Panel {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        Text(pool.name).font(.system(.headline, design: .monospaced))
+                        Text(pool.name).font(.system(.headline, design: .monospaced)).lineLimit(2).help(pool.name)
                         Spacer()
-                        Button("Edit") { editor = pool }
-                        Menu { Button("Delete pool", role: .destructive) { deleting = pool } } label: { Image(systemName: "ellipsis") }
-                            .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Pool options")
+                        Button("Edit") { editor = pool }.accessibilityLabel("Edit " + pool.name)
+                        Menu { Button("Delete pool", role: .destructive) { deleting = pool } } label: { Image(systemName: "ellipsis.circle") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Options for " + pool.name)
                     }
                     Text(pool.strategy == "least_busy" ? "Least busy first" : "Ordered failover").font(.caption).foregroundStyle(.secondary)
                     ForEach(Array(pool.members.enumerated()), id: \.element) { index, member in
                         let resource = router.resources.first { $0.id == member }
                         HStack {
                             Text("\(index + 1)").font(.caption.monospacedDigit()).frame(width: 18)
-                            StatusDot(color: resource?.online == true ? Ink.teal : .secondary)
-                            Text(resource?.name ?? member).lineLimit(1)
-                        }.font(.callout)
+                            Text(resource?.name ?? member).lineLimit(2).help(resource?.name ?? member)
+                            Spacer(minLength: 4)
+                            if let resource {
+                                StatusDot(color: resource.online ? (resource.full ? Ink.warning : Ink.teal) : .secondary)
+                                Text(resource.availability).font(.caption).foregroundStyle(.secondary).fixedSize()
+                            }
+                        }.font(.callout).accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -377,34 +455,47 @@ private struct PoolEditor: View {
                 if let index = $0.pools.firstIndex(where: { $0.name == original }) { $0.pools[index] = value } else { $0.pools.append(value) }
             }
         } fields: {
-            Field(title: "Pool name") { TextField("e.g. daily-driver", text: $name) }
-            Picker("Routing strategy", selection: $strategy) {
-                Text("Ordered failover").tag("ordered")
-                Text("Least busy first").tag("least_busy")
+            Section("Routing") {
+                TextField("Pool name", text: $name, prompt: Text("e.g. daily-driver"))
+                if name.lowercased() == "auto" {
+                    Text("The built-in pool uses this name.").font(.caption).foregroundStyle(Ink.warning)
+                }
+                Picker("Strategy", selection: $strategy) {
+                    Text("Ordered failover").tag("ordered")
+                    Text("Least busy first").tag("least_busy")
+                }
+                Text(strategy == "ordered" ? "Uses the first available member. When its slots are full, the next request goes to the next available member." : "Prefers a member with spare capacity and a lighter workload. Busy members are skipped.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Text(strategy == "ordered" ? "Uses the first available member. When its slots are full, the next request goes to the next available member." : "Prefers a member with spare capacity and a lighter workload. Busy members are skipped.")
-                .font(.callout).foregroundStyle(.secondary)
-            Field(title: "Members") {
-                if members.isEmpty { Text("Select resources below to build this pool.").font(.callout).foregroundStyle(.secondary) }
+            Section("Members (\(members.count))") {
+                if members.isEmpty { Text("Choose a resource below.").font(.callout).foregroundStyle(.secondary) }
                 ForEach(Array(members.enumerated()), id: \.element) { index, id in
-                    HStack {
-                        Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
-                        Text(router.resources.first { $0.id == id }?.name ?? id).lineLimit(1)
-                        Spacer()
-                        Button { if index > 0 { members.swapAt(index - 1, index) } } label: { Image(systemName: "arrow.up") }
-                            .disabled(index == 0).accessibilityLabel("Move up")
-                        Button { if index < members.count - 1 { members.swapAt(index, index + 1) } } label: { Image(systemName: "arrow.down") }
-                            .disabled(index == members.count - 1).accessibilityLabel("Move down")
-                        Button { members.removeAll { $0 == id } } label: { Image(systemName: "minus") }.accessibilityLabel("Remove member")
-                    }.padding(.vertical, 3)
+                    let memberName = router.resources.first { $0.id == id }?.name ?? id
+                    HStack(spacing: 8) {
+                        Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .frame(minWidth: 16)
+                        Text(memberName).lineLimit(2).help(memberName)
+                        Spacer(minLength: 0)
+                        Button { if index > 0 { members.swapAt(index - 1, index) } } label: { Image(systemName: "chevron.up") }
+                            .disabled(index == 0).help("Move up").accessibilityLabel("Move \(memberName) up")
+                        Button { if index < members.count - 1 { members.swapAt(index, index + 1) } } label: { Image(systemName: "chevron.down") }
+                            .disabled(index == members.count - 1).help("Move down").accessibilityLabel("Move \(memberName) down")
+                        Button { members.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }
+                            .help("Remove from pool").accessibilityLabel("Remove \(memberName) from pool")
+                    }.buttonStyle(.borderless)
                 }
             }
-            Divider()
-            Field(title: "Available resources") {
+            Section("Available resources") {
                 let options = router.resources.filter { !members.contains($0.id) }
                 if options.isEmpty { Text("No additional resources available.").font(.callout).foregroundStyle(.secondary) }
                 ForEach(options) { item in
-                    Button { members.append(item.id) } label: { Label(item.name, systemImage: "plus.circle") }
+                    Button { members.append(item.id) } label: {
+                        HStack {
+                            Text(item.name).lineLimit(2).help(item.name)
+                            Spacer()
+                            Image(systemName: "plus.circle")
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.borderless).accessibilityLabel("Add \(item.name) to pool")
                 }
             }
         }
@@ -416,91 +507,141 @@ struct TeamPage: View {
     @State private var controlURL = ""
     @State private var code = ""
     @State private var confirmJoin = false
+
+    private var address: String { controlURL.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var inviteCode: String { code.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
         if let issue = router.status?.cloud_error, !issue.isEmpty {
             Label(issue, systemImage: "icloud.slash").font(.callout).foregroundStyle(Ink.warning)
+                .textSelection(.enabled)
         }
-        Panel {
-            if router.status?.enrolled == true {
-                VStack(alignment: .leading, spacing: 7) {
-                    Label(router.status?.team?.name.nonempty ?? "Your team", systemImage: "person.2").font(.headline)
-                    Text("Signed in on this device").font(.callout).foregroundStyle(.secondary)
-                    if let url = router.config?.control_url { Text(url).textSelection(.enabled).font(.caption).foregroundStyle(.secondary) }
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Connect this device").font(.headline)
-                    Text("Enter your RelayPool control plane URL, then approve the device in your browser.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    TextField("https://your-worker.workers.dev", text: $controlURL)
-                    Button("Start device enrollment") {
-                        let address = controlURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                        router.act { try await router.edit { $0.control_url = address }; try await router.beginEnrollment() }
-                    }.disabled(router.busy || controlURL.isEmpty)
-                    if let enroll = router.enrollment {
-                        Divider()
-                        Text("Device code").font(.caption).foregroundStyle(.secondary)
-                        HStack {
-                            Text(enroll.user_code).font(.system(.title3, design: .monospaced)).textSelection(.enabled)
-                            Button("Copy code") { copyText(enroll.user_code) }
-                            if let url = URL(string: enroll.verification_uri), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
-                                Link("Open approval page", destination: url)
-                            }
-                        }
+        if router.status?.enrolled == true {
+            Panel {
+                HStack(spacing: 12) {
+                    Image(systemName: "person.2.fill").font(.title2).foregroundStyle(Ink.teal)
+                        .frame(width: 40, height: 40).background(Ink.soft, in: RoundedRectangle(cornerRadius: 10))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        let name = router.status?.team?.name ?? ""
+                        Text(name.isEmpty ? "Your team" : name).font(.headline).lineLimit(2).help(name)
+                        Text("Signed in on this device").font(.callout).foregroundStyle(.secondary)
                     }
                 }
+                if let url = router.config?.control_url, !url.isEmpty {
+                    Divider().padding(.vertical, 4)
+                    LabeledContent("Control plane") {
+                        Text(url).font(.system(.caption, design: .monospaced))
+                            .lineLimit(2).truncationMode(.middle).help(url).textSelection(.enabled)
+                    }.font(.callout)
+                }
             }
-        }.onAppear { controlURL = router.config?.control_url ?? "" }
-        if router.status?.enrolled == true {
             Panel {
                 Toggle("Share request metrics with team", isOn: Binding(
                     get: { router.config?.share_analytics ?? false },
                     set: { enabled in router.act { try await router.edit { $0.share_analytics = enabled } } }
-                )).toggleStyle(.switch).disabled(router.busy)
+                )).font(.headline).toggleStyle(.switch).disabled(router.busy)
                 Text("Share model, pool and resource names, outcomes, attempt timings, and reported usage for new requests. Prompts and responses stay out of reports.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             SectionTitle(title: "Invitations")
             Panel {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("Invite someone to this team").font(.headline)
-                        Spacer()
-                        Button("Create invite") { router.act { try await router.makeInvite() } }.disabled(router.busy)
-                    }
-                    if let invite = router.invite {
-                        HStack {
-                            Text(invite).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                            Spacer()
-                            Button("Copy code") { copyText(invite) }
-                        }
-                    }
-                    Divider()
-                    Text("Join another team").font(.headline)
-                    HStack {
-                        TextField("Invite code", text: $code)
-                        Button("Join team…") { confirmJoin = true }.disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || router.busy)
-                    }
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Invite a teammate").font(.headline)
+                    Spacer()
+                    Button("Create invite") { router.act { try await router.makeInvite() } }
+                        .disabled(router.busy).fixedSize()
                 }
-            }.confirmationDialog("Switch teams for your account?", isPresented: $confirmJoin) {
+                if let invite = router.invite {
+                    codeRow(invite)
+                }
+                Divider().padding(.vertical, 8)
+                Text("Join another team").font(.headline)
+                HStack {
+                    TextField("Invite code", text: $code).textFieldStyle(.roundedBorder)
+                        .onSubmit { if !inviteCode.isEmpty && !router.busy { confirmJoin = true } }
+                    Button("Join team…") { confirmJoin = true }
+                        .disabled(inviteCode.isEmpty || router.busy).fixedSize()
+                }
+            }
+            .confirmationDialog("Switch teams for your account?", isPresented: $confirmJoin) {
                 Button("Join invited team") {
-                    let next = code.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let next = inviteCode
                     router.act { try await router.join(next); code = "" }
                 }
             } message: { Text("All devices enrolled under your account will use the new team.") }
-        }
-        if router.status?.enrolled == true, let stats = router.status?.stats {
-            SectionTitle(title: "Across RelayPool")
+            if let stats = router.status?.stats {
+                SectionTitle(title: "Across RelayPool")
+                Panel {
+                    HStack(spacing: 24) {
+                        Label(stats.devices == 1 ? "1 device" : "\(stats.devices) devices", systemImage: "desktopcomputer")
+                        Label(stats.resources == 1 ? "1 resource" : "\(stats.resources) resources", systemImage: "cpu")
+                    }.font(.callout.weight(.medium))
+                }
+            }
+        } else {
             Panel {
-                HStack(spacing: 30) {
-                    Label("\(stats.devices) devices", systemImage: "desktopcomputer")
-                    Label("\(stats.resources) resources", systemImage: "cpu")
-                }.font(.callout.weight(.medium))
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Connect this device").font(.headline).accessibilityAddTraits(.isHeader)
+                    Field(title: "Control plane URL") {
+                        TextField("https://your-worker.workers.dev", text: $controlURL)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit(startEnrollment)
+                    }
+                    Button(router.enrollment == nil ? "Start device enrollment" : "Request a new code", action: startEnrollment)
+                        .disabled(router.busy || address.isEmpty)
+                    if let enroll = router.enrollment {
+                        Divider()
+                        Text("Device approval code").font(.callout.weight(.semibold))
+                        codeRow(enroll.user_code)
+                        if let url = URL(string: enroll.verification_uri), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+                            Link(destination: url) { Label("Open approval page", systemImage: "arrow.up.right.square") }
+                        }
+                    } else {
+                        Text("Approve this device in your browser after requesting a code.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .onChange(of: router.config?.control_url, initial: true) { old, new in
+                if controlURL.isEmpty || controlURL == old { controlURL = new ?? "" }
             }
         }
     }
+
+    private func startEnrollment() {
+        let url = address
+        guard !url.isEmpty, !router.busy else { return }
+        router.act {
+            try await router.edit { $0.control_url = url }
+            try await router.beginEnrollment()
+        }
+    }
+
+    private func codeRow(_ value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(value).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            CopyCodeButton(code: value).id(value)
+        }.padding(9).background(Ink.canvas, in: RoundedRectangle(cornerRadius: 6))
+    }
 }
 
-private extension String {
-    var nonempty: String? { isEmpty ? nil : self }
+private struct CopyCodeButton: View {
+    let code: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            copyText(code)
+            copied = true
+        } label: {
+            Label(copied ? "Copied" : "Copy code", systemImage: copied ? "checkmark" : "doc.on.doc")
+        }.controlSize(.small).fixedSize()
+        .task(id: copied) {
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(2)); copied = false } catch {}
+        }
+    }
 }

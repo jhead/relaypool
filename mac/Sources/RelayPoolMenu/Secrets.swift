@@ -11,7 +11,7 @@ enum Secrets {
     private static func allowedAccount(_ account: String) -> Bool {
         account.range(of: #"^RELAYPOOL_BACKEND_[A-Z0-9_]+$"#, options: .regularExpression) != nil
     }
-    static func environment() throws -> [String: String] {
+    static func environment() async throws -> [String: String] {
         var result = [String: String]()
         for account in accounts where allowedAccount(account) {
             var lookup = query(account)
@@ -26,7 +26,7 @@ enum Secrets {
         }
         return result
     }
-    static func put(_ value: String, account: String) throws {
+    static func put(_ value: String, account: String) async throws {
         guard allowedAccount(account) else {
             throw LocalError.message("Use a variable beginning with RELAYPOOL_BACKEND_ for a key managed by this app.")
         }
