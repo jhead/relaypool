@@ -23,34 +23,35 @@ type Work struct {
 	Status   string    `json:"status"`
 }
 type Agent struct {
-	availableModels    map[string][]string
-	metrics            *metricsStore
-	occupancy          map[string]int
-	capacityDirty      bool
-	healthDetail       map[string]string
-	accessSlots        chan struct{}
-	spend              map[string]spendDay
-	dir, listen, admin string
-	lock               *os.File
-	ctx                context.Context
-	cancel             context.CancelFunc
-	mu                 sync.RWMutex
-	edit               sync.Mutex
-	syncMu             sync.Mutex
-	cfg                Config
-	ident              Identity
-	paused, enrolling  bool
-	snap               Snapshot
-	seen               time.Time
-	health             map[string]bool
-	cloudErr           string
-	active             map[string]Work
-	history            []Work
-	hits               map[string][]int64
-	peerServer         *http.Server
-	wake               chan struct{}
-	client             *http.Client
-	jsonClient         *http.Client
+	privateClient, privateJSONClient *http.Client
+	availableModels                  map[string][]string
+	metrics                          *metricsStore
+	occupancy                        map[string]int
+	capacityDirty                    bool
+	healthDetail                     map[string]string
+	accessSlots                      chan struct{}
+	spend                            map[string]spendDay
+	dir, listen, admin               string
+	lock                             *os.File
+	ctx                              context.Context
+	cancel                           context.CancelFunc
+	mu                               sync.RWMutex
+	edit                             sync.Mutex
+	syncMu                           sync.Mutex
+	cfg                              Config
+	ident                            Identity
+	paused, enrolling                bool
+	snap                             Snapshot
+	seen                             time.Time
+	health                           map[string]bool
+	cloudErr                         string
+	active                           map[string]Work
+	history                          []Work
+	hits                             map[string][]int64
+	peerServer                       *http.Server
+	wake                             chan struct{}
+	client                           *http.Client
+	jsonClient                       *http.Client
 }
 
 func openAgent(dir string) (*Agent, error) {
@@ -73,6 +74,9 @@ func openAgent(dir string) (*Agent, error) {
 	transport.MaxIdleConnsPerHost = 12
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	a := &Agent{occupancy: map[string]int{}, accessSlots: make(chan struct{}, 16), healthDetail: map[string]string{}, spend: map[string]spendDay{}, dir: dir, listen: address, lock: f, ctx: ctx, cancel: cancel, cfg: defaults(), wake: make(chan struct{}, 1), health: map[string]bool{}, active: map[string]Work{}, history: []Work{}, hits: map[string][]int64{}, client: &http.Client{Transport: transport, CheckRedirect: noRedirect}, jsonClient: &http.Client{Transport: transport, Timeout: 7 * time.Second, CheckRedirect: noRedirect}}
+	secure := privateTransport(transport)
+	a.privateClient = &http.Client{Transport: secure, CheckRedirect: noRedirect}
+	a.privateJSONClient = &http.Client{Transport: secure, Timeout: 7 * time.Second, CheckRedirect: noRedirect}
 	success := false
 	defer func() {
 		if !success {
@@ -175,22 +179,28 @@ func (a *Agent) peersLocked() []Peer {
 		if len(models) > 0 {
 			primary = models[0]
 		}
-		peers = append(peers, Peer{Models: models, MaxConcurrent: limits[r.slotKey()], InFlight: a.occupancy[r.slotKey()], Detail: a.healthDetail[r.ID], ReservedUSD: float64(reserved) / 1e6, ID: r.ID, Name: r.Name, Model: primary, Kind: r.Kind, Online: a.health[r.ID], DeviceName: a.cfg.DeviceName, Local: true})
+		peers = append(peers, Peer{PrivateEligible: r.privateEligible(), ConfiguredModels: selected(r.Models, r.Model), Models: models, MaxConcurrent: limits[r.slotKey()], InFlight: a.occupancy[r.slotKey()], Detail: a.healthDetail[r.ID], ReservedUSD: float64(reserved) / 1e6, ID: r.ID, Name: r.Name, Model: primary, Kind: r.Kind, Online: a.health[r.ID], DeviceName: a.cfg.DeviceName, Local: true})
 	}
 	for _, r := range a.snap.Resources {
 		if own[r.ID] {
 			continue
 		}
 		r.Models = selected(r.Models, r.Model)
+		if r.ConfiguredModels == nil {
+			r.ConfiguredModels = r.Models
+		}
 		r.Local = false
+		r.PrivateEligible = r.privateRelayEligible()
 		r.MaxConcurrent = capacity(r.MaxConcurrent, r.Kind)
 		r.InFlight = max(r.InFlight, a.occupancy["peer:"+r.ID])
-		r.Online = r.Online && time.Since(a.seen) < 70*time.Second
+		r.Online = r.Online && a.peerGrantFreshLocked(r)
 		if !safePeer(a.cfg.ControlURL, r) {
 			r.Online = false
 		}
 		if !r.Online {
 			r.Models = []string{}
+			r.Token = ""
+			r.InFlight = 0
 		}
 		peers = append(peers, r)
 	}
@@ -217,6 +227,9 @@ func (a *Agent) status() map[string]any {
 		}
 		peers[i].BaseURL = ""
 		peers[i].Token = ""
+		if a.cfg.PrivateOnly && !peers[i].PrivateEligible {
+			peers[i].Detail = "Excluded by private-only routing"
+		}
 	}
 	work := make([]Work, 0, len(a.active)+len(a.history))
 	for _, w := range a.active {
@@ -233,7 +246,7 @@ func (a *Agent) status() map[string]any {
 			}
 		}
 	}
-	return map[string]any{"paused": a.paused, "team": a.snap.Team, "enrolled": a.ident.Token != "" && a.ident.URL == a.cfg.ControlURL, "endpoint": "http://" + a.listen + "/v1", "resources": peers, "stats": a.snap.Stats, "workloads": work, "cloud_error": a.cloudErr, "usage": map[string]int{"requests_last_minute": hits}}
+	return map[string]any{"private_only": a.cfg.PrivateOnly, "paused": a.paused, "team": a.snap.Team, "enrolled": a.ident.Token != "" && a.ident.URL == a.cfg.ControlURL, "endpoint": "http://" + a.listen + "/v1", "resources": peers, "stats": a.snap.Stats, "workloads": work, "cloud_error": a.cloudErr, "usage": map[string]int{"requests_last_minute": hits}}
 }
 func openPeer(c Config) (*http.Server, net.Listener, error) {
 	if !c.Contribute {
@@ -245,13 +258,30 @@ func openPeer(c Config) (*http.Server, net.Listener, error) {
 	}
 	return &http.Server{ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}, l, nil
 }
+func (a *Agent) setPrivateMode(enabled bool) error {
+	a.edit.Lock()
+	defer a.edit.Unlock()
+	a.mu.RLock()
+	next := a.cfg
+	a.mu.RUnlock()
+	if next.PrivateOnly == enabled {
+		return nil
+	}
+	next.PrivateOnly = enabled
+	return a.applyConfig(next)
+}
 func (a *Agent) setConfig(c Config) error {
+	a.edit.Lock()
+	defer a.edit.Unlock()
+	return a.applyConfig(c)
+}
+
+// Caller holds edit to serialize file and listener updates.
+func (a *Agent) applyConfig(c Config) error {
 	c = c.normalized()
 	if e := c.validate(); e != nil {
 		return e
 	}
-	a.edit.Lock()
-	defer a.edit.Unlock()
 	a.mu.RLock()
 	old := a.cfg
 	busy := a.enrolling
@@ -310,12 +340,20 @@ func (a *Agent) run() error {
 			return e
 		}
 	}
-	go a.syncLoop()
+	syncDone := make(chan struct{})
+	go func() { defer close(syncDone); a.syncLoop() }()
 	go a.metricsSyncLoop()
 	s := &http.Server{Handler: http.HandlerFunc(a.localHTTP), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 16384}
 	go func() { <-a.ctx.Done(); s.Close() }()
 	fmt.Fprintf(os.Stderr, "RelayPool listening on http://%s/v1\n", a.listen)
 	e = s.Serve(l)
+	a.cancel()
+	<-syncDone // Order the shutdown withdrawal after the last periodic advertisement.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := a.sendHeartbeat(ctx, false); err != nil {
+		fmt.Fprintf(os.Stderr, "Could not withdraw live resources on shutdown: %v\n", err)
+	}
 	if errors.Is(e, http.ErrServerClosed) {
 		return nil
 	}

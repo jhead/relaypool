@@ -40,7 +40,11 @@ final class Router: ObservableObject {
     private var helperLaunch: Task<Void, Never>?
     private var refreshLoop: Task<Void, Never>?
     private var refreshing = false
+    var privateInference: Bool { config?.private_only ?? status?.private_only ?? false }
     var resources: [InventoryResource] { status?.resources ?? [] }
+    var teamResources: [InventoryResource] {
+        resources.filter { !$0.local || config?.contribute == true }
+    }
     var online: [InventoryResource] { resources.filter(\.online) }
     var workloads: [Workload] { status?.workloads ?? [] }
     var stateText: String {
@@ -209,6 +213,11 @@ final class Router: ObservableObject {
     func discoverModels(_ target: CatalogTarget) async throws -> BackendCatalog {
         let data = try await request("models", method: "POST", body: JSONEncoder().encode(target))
         return try JSONDecoder().decode(BackendCatalog.self, from: data)
+    }
+
+    func checkConnection(to resourceID: String) async throws -> ReachabilityResult {
+        let data = try await request("reachability", method: "POST", body: JSONEncoder().encode(["resource_id": resourceID]))
+        return try JSONDecoder().decode(ReachabilityResult.self, from: data)
     }
 
     func pause(_ paused: Bool) async throws {

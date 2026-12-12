@@ -69,6 +69,10 @@ hash -r
 
 ### Install the RTX contributor directly in WSL Ubuntu
 
+For one GPU, register its llama.cpp server once, from the WSL distro that runs it. Point the WSL relay at `http://127.0.0.1:8080/v1`. Your Mac discovers that resource after joining the team and reaches the WSL relay over Tailscale. Leaving the Mac asleep has no effect on the WSL resource.
+
+If both machines already advertise that same server, keep the WSL entry. Check it with a pool containing just that entry, replace the Mac’s duplicate in your custom pools, then remove the duplicate under **This device** on the Mac. Each relay enforces its own concurrency limit, so advertising one GPU twice can send it twice the intended load.
+
 Start your CUDA llama.cpp server, then run this in Ubuntu as your normal user:
 
 ```sh
@@ -111,7 +115,7 @@ In **Routing pools**, create a pool such as `everyday`. Choose resources and the
 | 2 | M4 Max | Second local option when the laptop is awake |
 | 3 | OpenRouter | Paid fallback using the model and limits you select |
 
-Choose **Least busy first** to balance by the fraction of each backend’s capacity in use. Ordered pools also spill over when the preferred member is full. Discovery advertises occupancy, and the contributor makes the final admission decision. A stream occupies its slot until completion or cancellation. If every member is full, the router returns HTTP 429 with retry guidance. Use `"model":"everyday"` for the pool’s default routing, a bare model ID to target that exact model automatically, or `"model":"pool:everyday:qwen/large"` to require that model within this pool. The local `/v1/models` endpoint lists routable models and pool aliases. The router substitutes the upstream model ID for the selected resource. Each client's pool settings are local, so you can keep a separate pool containing only your own machines for private workloads. Resources and online status are discovered team-wide. Peers check current membership before accepting requests. Content sent to a team member's backend is visible to that backend. Including OpenRouter in a pool permits requests to go to that provider.
+Choose **Least busy first** to balance by the fraction of each backend’s capacity in use. Ordered pools also spill over when the preferred member is full. Discovery advertises occupancy, and the contributor makes the final admission decision. A stream occupies its slot until completion or cancellation. If every member is full, the router returns HTTP 429 with retry guidance. Use `"model":"everyday"` for the pool’s default routing, a bare model ID to target that exact model automatically, or `"model":"pool:everyday:qwen/large"` to require that model within this pool. The local `/v1/models` endpoint lists routable models and pool aliases. The router substitutes the upstream model ID for the selected resource. Each client's pool settings are local, so you can keep a separate pool containing only your own machines for private workloads. Resources and online status are discovered team-wide. Relays verify short-lived team access grants before accepting requests. Content sent to a team member's backend is visible to that backend. Including OpenRouter in a pool permits requests to go to that provider.
 
 For OpenRouter, add a resource on a machine that will be available when needed. Enter the exact provider model ID, set its requests-per-minute limit, and use a **dedicated, capped OpenRouter key**. Configure the provider's key cap at or below the app's budget. Detailed key requirements and storage instructions are in the [router guide](agent/README.md). Only the contributing machine needs the provider credential. [OpenRouter key and rate limits](https://openrouter.ai/docs/api/reference/limits)
 
@@ -129,7 +133,15 @@ Local history retains up to 50,000 completed requests over 30 days. Team history
 
 Use **Team** to create a one-time invite and share its code privately. Joining moves the invited account and its devices into the destination team. Use a separate account for compute that must stay in a separate team. The dashboard exposes aggregate online counts across the deployment. Named devices, resource addresses, and models are scoped to the active team.
 
-The Cloudflare Worker handles enrollment, discovery, invites and ticket validation. D1 holds device and membership records. Inference messages and generated tokens travel from the requesting router directly to the contributor, then to the configured backend. Team inference requires the control plane to be reachable for access validation. A local resource can serve its owner independently.
+Cloudflare handles enrollment, invites, background resource discovery and optional team analytics. Updated relays refresh scoped, signed grants in the background and verify them locally. Prompts and streamed tokens travel from the requesting router to the serving relay and its backend. If Cloudflare is down, already-enrolled devices with valid grants can start requests until the grants expire, up to five minutes after issue. Revoking access stops new grants. An already-issued grant can admit a request until expiry. Accepted streams may finish. A llama.cpp server on the calling device runs independently. Older relays or control planes can still require online authorization.
+
+### Tailscale and private inference
+
+On the Mac, choose **Check connection** on a resource. In Terminal, run `relaypool check "RTX desktop"` with your resource name. If names coincide, use its ID from `relaypool status`. The check opens a connection to the configured port without sending a prompt or provider key. It distinguishes a verified tailnet connection from loopback and public HTTPS. It reports a direct, peer-relayed or DERP path when the local Tailscale daemon can identify it. Reachability is specific to the device doing the check. A reachable port can still have no model loaded.
+
+Turn on **Private inference** under **This device**, or run `relaypool private-only on` against the running service. Read the setting with `relaypool private-only` and restore ordinary routing with `relaypool private-only off`. The setting applies to new inference on that router. Eligible llama.cpp backends use loopback or a verified Tailscale node. A shared route requires a compatible relay enforcing the same restriction on its upstream hop. Public backends and OpenRouter are excluded. Cloudflare still handles background team coordination. Tailscale may carry encrypted packets over the internet when devices are apart or require a relay. [Tailscale connection types](https://tailscale.com/docs/reference/connection-types)
+
+For a WSL service enforcing private inbound connections, run Tailscale inside the distro and bind RelayPool’s peer port to that node’s Tailscale IP. A Windows-side reverse proxy hides the original peer socket from WSL. Clients can still use a verified Tailscale Serve address in private mode when the WSL host runs in ordinary mode and enforces the private upstream hop for that request.
 
 ## Build and verify
 
@@ -143,7 +155,7 @@ The Cloudflare Worker handles enrollment, discovery, invites and ticket validati
 | Mac tests | `cd mac && swift test` |
 | Two-device smoke test | Install the locked cloud dependencies, then run `node scripts/smoke.mjs` from this directory |
 
-The smoke test runs the real Worker in a local Workers/D1 runtime and three Go daemons with temporary identities. Its simulated identity provider exchanges authorization codes with PKCE and signs ID tokens with an ephemeral RSA key. The model fixtures return distinguishable outputs so the test can check which backend handled each request. It exercises device approval, discovery, multi-client concurrency and spillover, local and team analytics, streaming, invite redemption, access revocation, pause/resume and fallback after a contributor exits.
+The smoke test runs the real Worker in a local Workers/D1 runtime and Go daemons with temporary identities. Its simulated identity provider exchanges authorization codes with PKCE and signs ID tokens with an ephemeral RSA key. The model fixtures return distinguishable outputs so the test can check which backend handled each request. It exercises device approval, discovery, multi-client concurrency and spillover, local and team analytics, streaming, invite redemption, access revocation, pause/resume, fallback after a contributor exits, and team inference after the Worker is stopped.
 
 A separate hardware smoke test passed on Apple Silicon using the installed llama.cpp Metal backend and a small GGUF model. Hosted passkey sign-in, GPU execution on the Windows desktop, tailnet reachability between physical devices, and live OpenRouter billing still require a configured deployment. The Mac build script supports a stable Apple signing identity. See the [Mac build guide](mac/README.md) for local certificate selection.
 

@@ -96,6 +96,7 @@ type Pool struct {
 	Members  []string `json:"members"`
 }
 type Config struct {
+	PrivateOnly    bool       `json:"private_only"`
 	ShareAnalytics bool       `json:"share_analytics"`
 	ControlURL     string     `json:"control_url"`
 	DeviceName     string     `json:"device_name"`
@@ -106,30 +107,37 @@ type Config struct {
 	Pools          []Pool     `json:"pools"`
 }
 type Team struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	MembershipVersion int64  `json:"membership_version,omitempty"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
 }
 type Stats struct {
 	Devices   int `json:"devices"`
 	Resources int `json:"resources"`
 }
 type Peer struct {
-	Models        []string `json:"models"`
-	MaxConcurrent int      `json:"max_concurrent"`
-	InFlight      int      `json:"in_flight"`
-	Detail        string   `json:"detail,omitempty"`
-	ReservedUSD   float64  `json:"reserved_usd,omitempty"`
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Kind          string   `json:"kind"`
-	Model         string   `json:"model"`
-	BaseURL       string   `json:"base_url,omitempty"`
-	Token         string   `json:"token,omitempty"`
-	Online        bool     `json:"online"`
-	DeviceName    string   `json:"device_name"`
-	Local         bool     `json:"local"`
+	PrivatePeer      bool     `json:"private_peer,omitempty"`
+	PrivateEligible  bool     `json:"private_eligible"`
+	TicketExpiresAt  int64    `json:"ticket_expires_at,omitempty"`
+	ConfiguredModels []string `json:"configured_models,omitempty"`
+	Models           []string `json:"models"`
+	MaxConcurrent    int      `json:"max_concurrent"`
+	InFlight         int      `json:"in_flight"`
+	Detail           string   `json:"detail,omitempty"`
+	ReservedUSD      float64  `json:"reserved_usd,omitempty"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	Kind             string   `json:"kind"`
+	Model            string   `json:"model"`
+	BaseURL          string   `json:"base_url,omitempty"`
+	Token            string   `json:"token,omitempty"`
+	Online           bool     `json:"online"`
+	DeviceName       string   `json:"device_name"`
+	Local            bool     `json:"local"`
 }
 type Snapshot struct {
+	DeviceID  string `json:"device_id"`
+	GrantMode string `json:"grant_mode"`
 	Team      Team   `json:"team"`
 	Resources []Peer `json:"resources"`
 	Stats     Stats  `json:"stats"`

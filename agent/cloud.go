@@ -95,7 +95,11 @@ func (a *Agent) fetchSnapshot(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		a.snap = Snapshot{}
+		// Retain previously issued grants across transient control-plane outages.
+		// A denial or incompatible response invalidates the directory immediately.
+		if a.snap.GrantMode != localGrantMode || (status > 0 && status < 500 && status != 429) {
+			a.snap = Snapshot{}
+		}
 		if status == 401 {
 			a.ident = Identity{}
 			_ = saveData(a.dir, "identity.json", a.ident)
@@ -114,7 +118,14 @@ type modelHealth struct {
 	detail    string
 }
 
-func (a *Agent) inspectModels(ctx context.Context, r Resource) modelHealth {
+func (a *Agent) inspectModels(ctx context.Context, r Resource, private bool) modelHealth {
+	client := a.jsonClient
+	if private {
+		if !r.privateEligible() {
+			return modelHealth{[]string{}, "Excluded by private-only routing"}
+		}
+		client = a.privateJSONClient
+	}
 	key := os.Getenv(r.KeyEnv)
 	if r.KeyEnv != "" && key == "" {
 		return modelHealth{[]string{}, "configured key environment variable is unset"}
@@ -124,7 +135,7 @@ func (a *Agent) inspectModels(ctx context.Context, r Resource) modelHealth {
 			return modelHealth{[]string{}, err.Error()}
 		}
 	}
-	ids, err := listBackendModels(ctx, a.jsonClient, r.BaseURL, key)
+	ids, err := listBackendModels(ctx, client, r.BaseURL, key)
 	if err != nil {
 		return modelHealth{[]string{}, err.Error()}
 	}
@@ -154,7 +165,7 @@ func (a *Agent) syncOnce() {
 	defer cancel()
 	for i, r := range c.Resources {
 		wg.Add(1)
-		go func() { defer wg.Done(); answers[i] = a.inspectModels(ctx, r) }()
+		go func() { defer wg.Done(); answers[i] = a.inspectModels(ctx, r, c.PrivateOnly) }()
 	}
 	wg.Wait()
 	hs := map[string]bool{}
@@ -189,19 +200,8 @@ func (a *Agent) publishCapacity(refresh bool) {
 		return
 	}
 	a.capacityDirty = false
-	c := a.cfg
-	resources := []map[string]any{}
-	if c.Contribute && !a.paused {
-		limits := backendLimits(c.Resources)
-		for _, r := range c.Resources {
-			models := a.modelsLocked(r)
-			if a.health[r.ID] && len(models) > 0 {
-				resources = append(resources, map[string]any{"id": r.ID, "name": r.Name, "kind": r.Kind, "model": models[0], "models": models, "base_url": strings.TrimRight(c.AdvertiseURL, "/") + "/peer/" + r.ID + "/v1", "max_concurrent": limits[r.slotKey()], "in_flight": a.occupancy[r.slotKey()]})
-			}
-		}
-	}
 	a.mu.Unlock()
-	_, e := a.cloud(a.ctx, "/v1/heartbeat", map[string]any{"resources": resources}, nil)
+	e := a.sendHeartbeat(a.ctx, true)
 	if refresh {
 		_ = a.fetchSnapshot(a.ctx)
 	}
@@ -210,6 +210,59 @@ func (a *Agent) publishCapacity(refresh bool) {
 		a.cloudErr = "heartbeat: " + e.Error()
 		a.mu.Unlock()
 	}
+}
+
+// The legacy resources list stays a live routing advertisement. The separate
+// inventory contains only team-facing metadata, even for paid providers.
+type resourceAdvert struct {
+	PrivatePeer   bool     `json:"private_peer,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Kind          string   `json:"kind"`
+	Model         string   `json:"model"`
+	Models        []string `json:"models"`
+	BaseURL       string   `json:"base_url"`
+	MaxConcurrent int      `json:"max_concurrent"`
+	InFlight      int      `json:"in_flight"`
+}
+type heartbeatBody struct {
+	Resources  []resourceAdvert `json:"resources"`
+	Configured []resourceAdvert `json:"configured_resources"`
+}
+
+func (a *Agent) heartbeatLocked(serving bool) heartbeatBody {
+	body := heartbeatBody{[]resourceAdvert{}, []resourceAdvert{}}
+	c := a.cfg
+	if !c.Contribute {
+		return body
+	}
+	limits := backendLimits(c.Resources)
+	for _, r := range c.Resources {
+		cfg := resourceAdvert{PrivatePeer: r.privateEligible() && privateTargetURL(c.AdvertiseURL, false), ID: r.ID, Name: r.Name, Kind: r.Kind, Model: r.Model, Models: selected(r.Models, r.Model), BaseURL: strings.TrimRight(c.AdvertiseURL, "/") + "/peer/" + r.ID + "/v1", MaxConcurrent: limits[r.slotKey()]}
+		body.Configured = append(body.Configured, cfg)
+		if serving && !a.paused && a.health[r.ID] && (!c.PrivateOnly || cfg.PrivatePeer) {
+			if models := a.modelsLocked(r); len(models) > 0 {
+				live := cfg
+				live.Model = models[0]
+				live.Models = models
+				live.InFlight = a.occupancy[r.slotKey()]
+				body.Resources = append(body.Resources, live)
+			}
+		}
+	}
+	return body
+}
+func (a *Agent) sendHeartbeat(ctx context.Context, serving bool) error {
+	a.mu.RLock()
+	origin, id := a.cfg.ControlURL, a.ident
+	if id.URL != origin || id.Token == "" {
+		a.mu.RUnlock()
+		return nil
+	}
+	body := a.heartbeatLocked(serving)
+	a.mu.RUnlock()
+	_, err := callJSON(ctx, a.jsonClient, "POST", strings.TrimRight(origin, "/")+"/v1/heartbeat", id.Token, body, nil)
+	return err
 }
 func (a *Agent) syncLoop() {
 	ticker := time.NewTicker(15 * time.Second)

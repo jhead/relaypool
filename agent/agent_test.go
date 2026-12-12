@@ -261,7 +261,7 @@ func TestOpenRouterCreditGate(t *testing.T) {
 			}
 			return respond(200, `{"data":`+v.data+"}"), nil
 		})
-		resp, _, _, e := a.attempt(context.Background(), body, candidate{Peer{Local: true, Model: r.Model}, r})
+		resp, _, _, e := a.attempt(context.Background(), body, candidate{Peer{Local: true, Model: r.Model}, r}, false)
 		if resp != nil {
 			resp.Body.Close()
 		}
@@ -299,10 +299,21 @@ func (w *flushWriter) Flush() {
 	}
 }
 func TestSSEIsIncrementalAndCancels(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { testSSECancellation(t, false) })
+	t.Run("private", func(t *testing.T) { testSSECancellation(t, true) })
+}
+
+func testSSECancellation(t *testing.T, private bool) {
 	a := testAgent(t)
+	a.cfg.PrivateOnly = private
 	setPool(a, "ordered")
 	done := make(chan struct{})
-	a.client.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+	client := a.client
+	if private {
+		a.client.Transport = unexpectedTransport(t)
+		client = a.privateClient
+	}
+	client.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
 		pr, pw := io.Pipe()
 		go func() {
 			defer close(done)
@@ -314,7 +325,8 @@ func TestSSEIsIncrementalAndCancels(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	req := httptest.NewRequest("POST", "http://127.0.0.1/v1/chat/completions", strings.NewReader(chat)).WithContext(ctx)
+	body := `{"model":"custom","stream":true,"messages":[{"role":"user","content":"test"}]}`
+	req := httptest.NewRequest("POST", "http://127.0.0.1/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	w := &flushWriter{ResponseRecorder: httptest.NewRecorder(), chunk: make(chan struct{})}
 	ended := make(chan struct{})
@@ -333,6 +345,9 @@ func TestSSEIsIncrementalAndCancels(t *testing.T) {
 	<-ended
 	if a.history[0].Status != "cancelled" {
 		t.Fatal(a.history)
+	}
+	if a.occupancy[gpu("a").slotKey()] != 0 {
+		t.Fatal("stream retained its slot after cancellation")
 	}
 }
 func TestConservativeSpendSurvivesRestart(t *testing.T) {

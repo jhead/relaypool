@@ -130,16 +130,27 @@ struct SpendReservation: View {
     }
 }
 
+struct ResourceStatus: View {
+    let resource: InventoryResource?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            StatusDot(color: resource?.online == true ? (resource?.full == true ? Ink.warning : Ink.teal) : .secondary)
+            Text(resource?.availability ?? "Offline").font(.callout)
+        }.fixedSize().accessibilityElement(children: .combine)
+    }
+}
+
 struct Capacity: View {
     let resource: InventoryResource
     var body: some View {
-        if resource.online, let maximum = resource.max_concurrent, maximum > 0, let active = resource.in_flight {
+        if let capacity = resource.currentCapacity {
             VStack(alignment: .trailing, spacing: 4) {
-                Text("\(active) of \(maximum) in use").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text("\(capacity.active) of \(capacity.limit) in use").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 GeometryReader { rect in
                     Capsule().fill(Ink.line)
                     Capsule().fill(resource.full ? Ink.warning : Ink.teal)
-                        .frame(width: rect.size.width * min(1, max(0, CGFloat(active) / CGFloat(maximum))))
+                        .frame(width: rect.size.width * min(1, max(0, CGFloat(capacity.active) / CGFloat(capacity.limit))))
                 }.frame(width: 62, height: 3).accessibilityHidden(true)
             }.help(resource.local ? "Current requests being served by this resource" : "Capacity reported by this resource’s device")
         }

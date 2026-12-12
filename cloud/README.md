@@ -1,6 +1,6 @@
 # Cloudflare control plane
 
-A Cloudflare Worker handles sign-up, device approval, team discovery and per-request peer authorization. D1 stores the device directory, team memberships, credential hashes, expiring enrollment grants and voluntarily shared request metrics. A scheduled Worker removes expired grants and request metrics hourly. Prompts, completions and upstream API keys stay with the inference clients and contributors.
+A Cloudflare Worker handles sign-up, device approval, team discovery and issuance of scoped inference grants. D1 stores the device directory, team memberships, credential hashes, expiring enrollment grants and voluntarily shared request metrics. A scheduled Worker removes expired grants and request metrics hourly. Prompts, completions and upstream API keys stay with the inference clients and contributors.
 
 ## Production on jxh.io
 
@@ -59,8 +59,8 @@ npx wrangler dev --port 8787
 
 - Enrollment starts on the device. In a browser, compare the displayed device name and code, then sign in to approve it. Codes expire after ten minutes. The CLI receives a new credential bound to that device. Matching OIDC issuer and subject values enroll additional devices into the same account.
 - The first enrollment creates a personal team. Each account has one active team. Joining an invitation moves all the account's devices and contributed resources together. Every existing team member can invite a friend. An invitation can be used once within 24 hours. Invitations from a member who subsequently moves teams become invalid.
-- The directory includes each registered resource's model, kind, endpoint and device name within your active team. Cross-team statistics contain only system-wide counts of online devices and resources. Devices become offline after 90 seconds without a heartbeat. Replacing a heartbeat with an empty resource list withdraws contributions immediately.
-- A routed request presents a ticket scoped to one requesting device, contributing device, resource and team. The contributor checks the ticket against the Worker for every new peer request. Tickets expire after five minutes. Membership changes, device revocation and resource withdrawal also invalidate affected tickets. A stream already accepted may complete. New peer inference requires control-plane connectivity.
+- The directory includes each registered resource's model, kind, endpoint and device name within your active team. Cross-team statistics contain only system-wide counts of online devices and resources. Devices become offline after 90 seconds without a heartbeat. Updated agents preserve configured entries when paused or unhealthy. An empty configured inventory withdraws sharing. Legacy agents sending only an empty resource list withdraw their entries.
+- A routed request presents a ticket scoped to one requesting device, contributing device, resource and team. Updated relays verify the ticket signature, issuer, audience, team, resource, host membership version and lifetime locally. Tickets expire after five minutes. Revocation prevents renewal, while previously issued tickets can authorize new requests until expiry. Disabling sharing or removing the resource at the host takes effect locally. Earlier agents use the online access endpoint, which checks current membership. A stream already accepted may complete.
 - To revoke a lost device, use another enrolled device under the same account. Read its `GET /v1/snapshot` response, identify the lost device in `devices`, and send `DELETE /v1/devices/<id>` using the other device's bearer credential. The Worker deletes the lost device and its advertised resources. If all devices are lost, enroll a replacement first.
 - Region-local rate limiting on public enrollment endpoints allows 60 requests per route per minute per client IP. These limits protect the control plane. Inference rate and spending limits are enforced by the contributing agent and provider.
 
@@ -77,7 +77,7 @@ All `/v1` routes except the two enrollment endpoints require a device Bearer tok
 | `POST /v1/enroll/poll` | `{device_code}` | HTTP 202 pending, HTTP 200 with `{token,device_id}`, or HTTP 410 after expiry/revocation |
 | `POST /v1/telemetry` | `{team_id,events:[…]}` | Idempotent batch of 1–50 completed client request records. Returns `{ok,inserted}` |
 | `GET /v1/analytics` | Optional `hours`, `pool`, `model`, `resource` | Team summary, latency percentiles, 24 time buckets, breakdowns and recent route attempts |
-| `POST /v1/heartbeat` | `{resources:[{id,name,base_url,model,models?,kind,max_concurrent?,in_flight?}]}` | Atomic replacement of up to 64 resources for this device |
+| `POST /v1/heartbeat` | `{resources:[…],configured_resources?:[…]}` | Atomically replaces this device’s shared relay inventory and current availability (up to 64 relays) |
 | `GET /v1/snapshot` | — | `team`, team `resources` with per-resource tickets and capacity samples, global `stats`, caller `device_id`, own account's `devices` |
 | `POST /v1/access` | `{resource_id,token}` | HTTP 200 on authorization; HTTP 403 for an invalid ticket |
 | `POST /v1/invites` | Empty object | `{code,expires_at}` |
@@ -86,6 +86,12 @@ All `/v1` routes except the two enrollment endpoints require a device Bearer tok
 | `GET /health` | — | Public process health |
 
 Resource IDs are globally unique stable strings of 1–96 letters, digits, underscores or hyphens. Base URLs end in `/v1`. The control plane accepts HTTPS and HTTP over Tailscale addresses (including MagicDNS names ending in `.ts.net`). Loopback endpoints are available when the control plane itself uses a loopback development origin. Set the agent's advertised address to the contributor's protected inference proxy. A raw upstream endpoint bypasses contributor authorization.
+
+Each heartbeat entry includes `id`, `name`, `base_url`, `model`, and `kind`, with optional `models`, `max_concurrent`, `in_flight`, and `private_peer`. Updated contributors send their full shared inventory in `configured_resources` and the currently healthy subset in `resources`. Both lists advertise the contributor’s relay URL. A paused, stopped, or unhealthy contributor can send an empty healthy list while retaining its configured entries. Removing an entry from the configured list removes it from the directory. An empty configured list unshares everything. Clients that omit `configured_resources` continue to replace the entire inventory with `resources`.
+
+A teammate’s snapshot includes `configured_models` for each relay. While the relay is online, `model` and `models` describe the healthy selection. When a health check fails or the contributor’s heartbeat expires, they describe the configured selection. An offline relay remains visible without an access ticket. The online access endpoint also rejects earlier tickets for unavailable relays. Revoking the device removes its directory entries.
+
+The `private_peer` flag identifies a llama contributor that supports private inference admission. Legacy contributors default to false. An online relay must advertise the capability in both heartbeat lists. Clients verify the Tailscale path locally before sending a private request, and the contributor verifies the inbound connection and upstream destination.
 
 ### Resource concurrency
 
@@ -107,4 +113,4 @@ Latency and time-to-first-token percentiles use nearest-rank P50 and P95. Output
 
 A resource can advertise an ordered `models` array of up to 256 distinct model IDs, each up to 256 characters. The required `model` string names its default and must appear in the array. IDs are case-sensitive and the Worker preserves their spelling and order. Older contributors can keep sending just `model`. Every snapshot returns both fields, including a one-element list for earlier registrations.
 
-For example, a single llama.cpp server can advertise `"model":"chat"` and `"models":["chat","code"]`. Both choices use that server's resource ID, authorization ticket and shared concurrency limit. It counts as one online resource in statistics. A heartbeat replaces the device's full advertised inventory, including model availability, in one transaction. The heartbeat payload accepts up to 2 MiB across 64 resources.
+For example, a single llama.cpp server can advertise `"model":"chat"` and `"models":["chat","code"]`. Both choices use that server's resource ID, authorization ticket and shared concurrency limit. It counts as one online resource in statistics. A heartbeat replaces the device's full advertised inventory, including model availability, in one transaction. The heartbeat payload accepts up to 4 MiB and 64 entries per list.

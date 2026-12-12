@@ -347,3 +347,99 @@ test("multi-model discovery keeps each physical resource and ticket singular", a
   assert.equal(large.stats.resources,5);
   assert.deepEqual(large.resources[4].models,catalog);
 });
+
+test("configured relays survive lost availability and authorize only fresh healthy advertisements", async t => {
+  const context = setup(), { req, post, env } = context;
+  const host = await register(t, context, "host"), viewer = await register(t, context, "teammate");
+  const outsider = await register(t, context, "another-team");
+  const invite = await (await post("/v1/invites", {}, host.token)).json();
+  assert.equal((await post("/v1/invites/join", { code:invite.code }, viewer.token)).status, 200);
+  const send = (resources, configured_resources) => post("/v1/heartbeat", { resources, configured_resources }, host.token);
+  const read = async (token = viewer.token) => (await req("/v1/snapshot", { token })).json();
+  const gpu = { ...resource("gpu"), model:"one", models:["one","two"], max_concurrent:4, api_key:"fixture-only-secret" };
+  const healthy = { ...gpu, model:"two", models:["two"], in_flight:1 };
+  const fallback = { ...resource("fallback"), kind:"openrouter", model:"org/model" };
+  assert.equal((await send([healthy], [gpu, fallback])).status, 200);
+  let snap = await read();
+  assert.equal(snap.stats.resources, 1);
+  let peer = snap.resources.find(row => row.id === "gpu");
+  const checkAccess = token => post("/v1/access", { resource_id:"gpu", token }, host.token);
+  const ticket = peer.token;
+  assert.equal((await checkAccess(ticket)).status, 200);
+  assert.equal(peer.model, "two");
+  assert.deepEqual(peer.models, ["two"]);
+  assert.deepEqual(peer.configured_models, ["one","two"]);
+  assert.equal(peer.in_flight, 1);
+  const offline = snap.resources.find(row => row.id === "fallback");
+  assert.equal(offline.online, false);
+  assert.equal(offline.token, "");
+  assert.equal(offline.base_url, fallback.base_url);
+  assert.deepEqual(offline.configured_models, [fallback.model]);
+  assert.deepEqual((await read(outsider.token)).resources, []);
+  assert.ok(!JSON.stringify(snap).includes("fixture-only-secret"));
+  assert.ok(!JSON.stringify(env.DB.sqlite.prepare("SELECT * FROM resources").all()).includes("fixture-only-secret"));
+
+  // Invalid or conflicting full lists leave the previous inventory and ticket usable.
+  for (const configured of [null, [], [gpu,gpu], [{...gpu, base_url:resource("wrong").base_url}],
+    [{...gpu, kind:"another-kind"}], [{...gpu, model:"one", models:["one"]}]]) {
+    assert.equal((await send([healthy], configured)).status, 400);
+  }
+  assert.equal((await checkAccess(ticket)).status, 200);
+
+  // Abrupt disconnect keeps the entire selected catalog, even when the last live sample was partial.
+  env.DB.sqlite.prepare("UPDATE devices SET last_seen=0 WHERE id=?").run(host.device_id);
+  snap = await read();
+  peer = snap.resources.find(row => row.id === "gpu");
+  assert.equal(peer.online, false);
+  assert.equal(peer.token, "");
+  assert.equal(peer.model, "one");
+  assert.deepEqual(peer.models, gpu.models);
+  assert.equal(snap.stats.resources, 0);
+  assert.equal((await checkAccess(ticket)).status, 403);
+
+  // A fresh heartbeat declaring every resource unavailable covers a graceful stop, pause or failed health check.
+  assert.equal((await send([], [gpu,fallback])).status, 200);
+  snap = await read();
+  assert.equal(snap.stats.devices, 1);
+  assert.equal(snap.stats.resources, 0);
+  assert.equal(snap.resources.length, 2);
+  assert.ok(snap.resources.every(row => !row.online && !row.token));
+  assert.equal((await checkAccess(ticket)).status, 403);
+
+  // Removing a configured relay, unsharing all relays, and downgrading to a legacy sender each replace inventory.
+  assert.equal((await send([healthy], [gpu])).status, 200);
+  assert.deepEqual((await read()).resources.map(row => row.id), ["gpu"]);
+  assert.equal((await send([], [])).status, 200);
+  assert.deepEqual((await read()).resources, []);
+  assert.equal((await send([], [gpu,fallback])).status, 200);
+  assert.equal((await send([healthy])).status, 200);
+  snap = await read();
+  assert.deepEqual(snap.resources.map(row => row.id), ["gpu"]);
+  assert.deepEqual(snap.resources[0].configured_models, ["two"]);
+  assert.equal((await send([])).status, 200);
+  assert.deepEqual((await read()).resources, []);
+
+  assert.equal((await send([], [gpu])).status, 200);
+  assert.equal((await req("/v1/devices/" + host.device_id, {method:"DELETE", token:host.token})).status, 200);
+  assert.deepEqual((await read()).resources, []);
+});
+
+test("private peer support requires a current contributor capability", async t => {
+  const context = setup(), {req,post} = context;
+  const {token} = await register(t,context,"private-host");
+  const gpu = {...resource("gpu"), kind:"llama"};
+  const send = (resources,configured_resources) => post("/v1/heartbeat",{resources,configured_resources},token);
+  const peer = async () => (await (await req("/v1/snapshot",{token})).json()).resources[0];
+  assert.equal((await send([gpu])).status,200);
+  assert.equal((await peer()).private_peer,false);
+  const capable = {...gpu,private_peer:true};
+  assert.equal((await send([capable],[capable])).status,200);
+  assert.equal((await peer()).private_peer,true);
+  assert.equal((await send([gpu],[capable])).status,200);
+  assert.equal((await peer()).private_peer,false);
+  assert.equal((await send([{...capable,kind:"openrouter"}])).status,400);
+  assert.equal((await send([{...gpu,private_peer:"true"}])).status,400);
+  assert.equal((await send([], [capable])).status,200);
+  assert.equal((await peer()).online,false);
+  assert.equal((await peer()).private_peer,true);
+});

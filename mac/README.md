@@ -13,6 +13,8 @@ Open RelayPool.app on macOS 14 or newer. The three-node icon in the menu bar ope
 
 When you add a resource on this Mac, its router connects to the backend. If you share that resource, teammates reach it through this Mac, including when the backend is a Tailscale server or OpenRouter. To keep a desktop’s llama.cpp available while your Mac sleeps, configure and share it from the desktop’s RelayPool service. Each resource in Overview shows the device that routes its requests.
 
+**Check connection** on a resource tests the path from this Mac. For a Tailscale endpoint the result identifies the path when available. Enable **Private inference** on **This device** to restrict new inference to loopback or verified Tailscale llama.cpp routes. Team grants renew in the background and expire within five minutes. [Private inference and WSL setup](../README.md#tailscale-and-private-inference)
+
 ## Analyze inference traffic
 
 Choose **Analytics** from the sidebar or tray. **This device** can report requests routed by this Mac or requests it served for teammates. **Team** retrieves the enrolled team’s report from the control plane. Enable **Team → Share request metrics with team** on each participating device. Sharing starts with new requests and is independent of contributing inference. Reports include model, pool, resource names, outcomes, timings and reported usage. Prompts and completions stay out of analytics. Choose 1 hour, 24 hours, 7 days, or 30 days and filter by pool, model, and resource. Reports refresh while this page is open. The export button writes a JSON report with the active filters.

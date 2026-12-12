@@ -15,14 +15,24 @@ struct InventoryResource: Codable, Identifiable {
     var online: Bool
     var device_name: String
     var local: Bool
+    var private_eligible: Bool?
     var detail: String?
     var reserved_usd: Double?
     var max_concurrent: Int?
     var in_flight: Int?
-    var full: Bool {
-        guard online, let max_concurrent, max_concurrent > 0, let in_flight else { return false }
-        return in_flight >= max_concurrent
+    var currentCapacity: (active: Int, limit: Int)? {
+        guard online, let max_concurrent, max_concurrent > 0, let in_flight else { return nil }
+        return (in_flight, max_concurrent)
     }
+    var currentReservation: Double? { online ? reserved_usd : nil }
+    func availabilityDetail(privateOnly: Bool) -> String? {
+        if privateOnly && private_eligible == false {
+            return detail.flatMap { $0.isEmpty ? nil : $0 } ?? "Excluded by private inference on this Mac."
+        }
+        guard online || local, let detail, !detail.isEmpty else { return nil }
+        return detail
+    }
+    var full: Bool { currentCapacity.map { $0.active >= $0.limit } ?? false }
     var availability: String { !online ? "Offline" : full ? "Busy" : "Online" }
     var symbol: String { kind == "openrouter" ? "cloud" : (local ? "laptopcomputer" : "desktopcomputer") }
 }
@@ -36,6 +46,7 @@ struct Workload: Codable, Identifiable {
 
 struct RouterStatus: Decodable {
     var paused: Bool
+    var private_only: Bool?
     var team: Team?
     var enrolled: Bool
     var endpoint: String
@@ -106,18 +117,20 @@ struct RouterConfig: Codable {
     var device_name: String
     var contribute: Bool
     var share_analytics: Bool
+    var private_only: Bool?
     var peer_listen: String
     var advertise_url: String
     var resources: [Backend]
     var pools: [Pool]
 
-    enum CodingKeys: String, CodingKey { case control_url, device_name, contribute, share_analytics, peer_listen, advertise_url, resources, pools }
+    enum CodingKeys: String, CodingKey { case control_url, device_name, contribute, share_analytics, private_only, peer_listen, advertise_url, resources, pools }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         control_url = try values.decodeIfPresent(String.self, forKey: .control_url) ?? ""
         device_name = try values.decodeIfPresent(String.self, forKey: .device_name) ?? ""
         contribute = try values.decodeIfPresent(Bool.self, forKey: .contribute) ?? false
         share_analytics = try values.decodeIfPresent(Bool.self, forKey: .share_analytics) ?? false
+        private_only = try values.decodeIfPresent(Bool.self, forKey: .private_only)
         peer_listen = try values.decodeIfPresent(String.self, forKey: .peer_listen) ?? ""
         advertise_url = try values.decodeIfPresent(String.self, forKey: .advertise_url) ?? ""
         resources = try values.decodeIfPresent([Backend].self, forKey: .resources) ?? []
@@ -159,4 +172,27 @@ struct CatalogTarget: Codable, Equatable {
 struct BackendCatalog: Decodable {
     let base_url: String
     let models: [String]
+}
+
+struct ReachabilityResult: Decodable {
+    let reachable: Bool
+    let transport: String
+    let path: String?
+    let detail: String
+    let checked_at: String
+
+    var pathDescription: String? {
+        switch path {
+        case "derp": return "DERP relay"
+        case "direct": return "Direct"
+        case "peer-relay": return "Peer relay"
+        case "unknown": return "Unknown"
+        default: return path
+        }
+    }
+
+    var checkedDate: Date? {
+        (try? Date(checked_at, strategy: .iso8601.time(includingFractionalSeconds: true)))
+            ?? (try? Date(checked_at, strategy: .iso8601))
+    }
 }

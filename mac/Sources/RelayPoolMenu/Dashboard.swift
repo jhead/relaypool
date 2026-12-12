@@ -125,7 +125,7 @@ private struct EndpointCard: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Label("Local inference endpoint", systemImage: "terminal")
+                    Label(router.privateInference ? "Private inference" : "Local inference endpoint", systemImage: router.privateInference ? "lock" : "terminal")
                         .font(.headline)
                     Spacer()
                     Button {
@@ -215,44 +215,7 @@ struct Overview: View {
                             .padding(.leading, 52).padding(.top, 3)
                     }
                 } else {
-                    ForEach(Array(router.resources.enumerated()), id: \.element.id) { index, resource in
-                        if index > 0 { Divider().padding(.vertical, 4) }
-                        HStack(spacing: 12) {
-                            Image(systemName: resource.symbol).font(.title3)
-                                .foregroundStyle(Ink.teal).frame(width: 36, height: 36)
-                                .background(Ink.soft, in: RoundedRectangle(cornerRadius: 9))
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(resource.name).font(.headline)
-                                HStack(spacing: 5) {
-                                    ResourceModelsButton(models: resource.availableModels, configured: false)
-                                    if !resource.availableModels.isEmpty && !resource.device_name.isEmpty {
-                                        Text("·").accessibilityHidden(true)
-                                    }
-                                    if !resource.device_name.isEmpty {
-                                        Text("via \(resource.device_name)").lineLimit(1)
-                                            .help("Requests reach this backend through \(resource.device_name).")
-                                    }
-                                }.foregroundStyle(.secondary).font(.caption)
-                                if resource.kind == "openrouter", resource.local || resource.reserved_usd != nil {
-                                    SpendReservation(reserved: resource.reserved_usd,
-                                                     ceiling: router.config?.resources.first { $0.id == resource.id }?.monthly_usd)
-                                }
-                                if let detail = resource.detail, !detail.isEmpty {
-                                    Text(detail).font(.caption).foregroundStyle(Ink.warning)
-                                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                                }
-                            }
-                            Spacer(minLength: 3)
-                            VStack(alignment: .trailing, spacing: 5) {
-                                HStack(spacing: 5) {
-                                    StatusDot(color: resource.online ? (resource.full ? Ink.warning : Ink.teal) : .secondary)
-                                    Text(resource.availability).font(.callout)
-                                }
-                                Capacity(resource: resource)
-                            }.fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
+                    ResourceInventory(router: router, resources: router.resources)
                 }
             }
         }.id(OverviewSection.resources)
@@ -281,5 +244,49 @@ struct Overview: View {
                 }
             }
         }.id(OverviewSection.workloads)
+    }
+}
+
+struct ResourceInventory: View {
+    @ObservedObject var router: Router
+    let resources: [InventoryResource]
+
+    var body: some View {
+        ForEach(Array(resources.enumerated()), id: \.element.id) { index, resource in
+            if index > 0 { Divider().padding(.vertical, 4) }
+            HStack(spacing: 12) {
+                Image(systemName: resource.symbol).font(.title3)
+                    .foregroundStyle(resource.online ? Ink.teal : .secondary).frame(width: 36, height: 36)
+                    .background(resource.online ? Ink.soft : Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(resource.name).font(.headline)
+                    HStack(spacing: 5) {
+                        ResourceModelsButton(models: resource.availableModels, configured: false)
+                        if !resource.availableModels.isEmpty && !resource.device_name.isEmpty {
+                            Text("·").accessibilityHidden(true)
+                        }
+                        if !resource.device_name.isEmpty {
+                            Text("via \(resource.device_name)").lineLimit(1)
+                                .help("Requests reach this backend through \(resource.device_name).")
+                        }
+                    }.foregroundStyle(.secondary).font(.caption)
+                    if resource.online, resource.kind == "openrouter", resource.local || resource.currentReservation != nil {
+                        SpendReservation(reserved: resource.currentReservation,
+                                         ceiling: router.config?.resources.first { $0.id == resource.id }?.monthly_usd)
+                    }
+                    if let detail = resource.availabilityDetail(privateOnly: router.privateInference) {
+                        Text(detail).font(.caption).foregroundStyle(Ink.warning)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                }
+                Spacer(minLength: 3)
+                VStack(alignment: .trailing, spacing: 5) {
+                    ResourceStatus(resource: resource)
+                    Capacity(resource: resource)
+                    CheckConnectionButton(router: router, resourceID: resource.id, name: resource.name)
+                }.fixedSize(horizontal: true, vertical: false)
+            }
+        }
     }
 }

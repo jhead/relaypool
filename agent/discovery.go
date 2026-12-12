@@ -113,6 +113,7 @@ func singleModel(c modelCatalog) (string, error) {
 func discoverCommand(args []string) error {
 	flags := flag.NewFlagSet("models", flag.ContinueOnError)
 	base := flags.String("url", "http://127.0.0.1:8080/v1", "Inference server origin or /v1 base URL")
+	strict := flags.Bool("private-only", false, "Require loopback or verified Tailscale discovery")
 	keyEnv := flags.String("api-key-env", "", "Environment variable containing the backend API key")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -121,7 +122,21 @@ func discoverCommand(args []string) error {
 		return errors.New("usage: relaypool models [--url URL] [--api-key-env NAME]")
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	dir, err := homeDir()
+	if err != nil {
+		return err
+	}
+	var conf Config
+	if err = readData(dir, "config.json", &conf); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	transport.Proxy = nil
+	if *strict || conf.PrivateOnly {
+		if !privateTargetURL(*base, true) {
+			return errPrivateTarget
+		}
+		transport = privateTransport(transport)
+	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 7 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	result, err := discoverBackend(context.Background(), client, discoveryRequest{BaseURL: *base, KeyEnv: *keyEnv})
@@ -143,6 +158,9 @@ func (l llamaEnrollment) configure(ctx context.Context, client *http.Client, c *
 	base, err := modelBase(l.Base)
 	if err != nil {
 		return err
+	}
+	if c.PrivateOnly && !privateTargetURL(base, true) {
+		return errPrivateTarget
 	}
 	if l.All && len(l.Models) > 0 {
 		return errors.New("use --all-models or repeated --model values")

@@ -15,14 +15,29 @@ final class FixtureProtocol: URLProtocol {
         } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
     override func stopLoading() {}
+
+    static func jsonBody(_ request: URLRequest) throws -> [String: Any] {
+        var body = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 1024)
+            while true {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                body.append(buffer, count: count)
+            }
+        }
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    }
 }
 
 final class RouterTests: XCTestCase {
     private let statusJSON = """
-    {"paused":false,"enrolled":true,"endpoint":"http://127.0.0.1:11458/v1","team":{"id":"fixture","name":"Preview team"},"stats":{"devices":7,"resources":12},"workloads":[{"id":"w","pool":"daily","resource":"gpu","started_at":"2026-12-11T10:00:00Z","status":"completed"}],"resources":[{"id":"gpu","name":"Studio desktop","kind":"llama","model":"qwen-instruct","online":true,"device_name":"RTX 4070 SUPER","local":false,"max_concurrent":2,"in_flight":2},{"id":"mac","name":"MacBook Pro","kind":"llama","model":"local-assistant","online":false,"device_name":"M4 Max","local":true,"detail":"Model server is offline"},{"id":"cloud","name":"OpenRouter","kind":"openrouter","model":"capped-fallback","online":true,"device_name":"MacBook Pro","local":true,"reserved_usd":0.10625,"max_concurrent":4,"in_flight":1}]}
+    {"paused":false,"enrolled":true,"endpoint":"http://127.0.0.1:11458/v1","team":{"id":"fixture","name":"Preview team"},"stats":{"devices":7,"resources":12},"workloads":[{"id":"w","pool":"daily","resource":"gpu","started_at":"2026-12-11T10:00:00Z","status":"completed"}],"resources":[{"id":"gpu","name":"Studio desktop","kind":"llama","model":"qwen-instruct","online":true,"device_name":"RTX 4070 SUPER","local":false,"max_concurrent":2,"in_flight":2},{"id":"mac","name":"MacBook Pro","kind":"llama","model":"local-assistant","online":false,"device_name":"M4 Max","local":true,"detail":"Model server is offline"},{"id":"cloud","name":"OpenRouter","kind":"openrouter","model":"capped-fallback","online":true,"device_name":"MacBook Pro","local":true,"reserved_usd":0.10625,"max_concurrent":4,"in_flight":1},{"id":"asleep","name":"OpenRouter fallback","kind":"openrouter","model":"personal-model","models":["personal-model"],"online":false,"device_name":"Office Mac mini","local":false,"reserved_usd":22,"max_concurrent":4,"in_flight":4,"detail":"All slots occupied"}]}
     """
     private let configJSON = """
-    {"control_url":"https://example.test","device_name":"MacBook Pro","contribute":false,"peer_listen":"127.0.0.1:11459","advertise_url":"","resources":null,"pools":[{"name":"daily","members":["gpu","mac"]}],"extension_field":9}
+    {"control_url":"https://example.test","device_name":"MacBook Pro","contribute":false,"peer_listen":"127.0.0.1:11459","advertise_url":"","resources":null,"pools":[{"name":"daily","members":["gpu","mac","asleep"]}],"extension_field":9}
     """
 
     @MainActor
@@ -73,6 +88,71 @@ final class RouterTests: XCTestCase {
         XCTAssertNil(report.recent?.first?.ttft_ms)
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(report), as: UTF8.self).contains("test-only privacy marker"))
         XCTAssertEqual(router.config?.device_name, "Isolated Mac integration test")
+
+        // The fixture router itself supplies a listening loopback port for the TCP check.
+        var backend = Backend()
+        backend.name = "Loopback connection fixture"
+        backend.base_url = status.endpoint
+        backend.setModels(["fixture-model"])
+        try await router.edit {
+            $0.private_only = true
+            $0.resources.append(backend)
+        }
+        await router.refresh()
+        XCTAssertTrue(router.privateInference)
+        let connection = try await router.checkConnection(to: backend.id)
+        XCTAssertTrue(connection.reachable, connection.detail)
+        XCTAssertEqual(connection.transport, "Loopback")
+        XCTAssertNotNil(connection.checkedDate)
+    }
+
+    @MainActor
+    func testPrivateInferenceAndExplicitConnectionCheck() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home); FixtureProtocol.handler = nil }
+        try Data("fixture-token".utf8).write(to: home.appendingPathComponent("admin.token"))
+        let settings = URLSessionConfiguration.ephemeral
+        settings.protocolClasses = [FixtureProtocol.self]
+        let router = Router(homeOverride: home, customSession: URLSession(configuration: settings))
+        var config = Data(configJSON.utf8)
+        let status = Data(statusJSON.utf8)
+        var checks = 0
+        FixtureProtocol.handler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture-token")
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/admin/status"): return status
+            case ("GET", "/admin/config"): return config
+            case ("PUT", "/admin/config"):
+                let body = try FixtureProtocol.jsonBody(request)
+                config = try JSONSerialization.data(withJSONObject: body)
+                return Data("{}".utf8)
+            case ("POST", "/admin/reachability"):
+                let body = try FixtureProtocol.jsonBody(request)
+                XCTAssertEqual(body as? [String: String], ["resource_id": "asleep"])
+                checks += 1
+                return Data(#"{"reachable":false,"transport":"Tailscale","path":"unknown","detail":"Relay is offline","checked_at":"2026-12-12T12:34:56.789Z"}"#.utf8)
+            default: throw LocalError.message("Unexpected request in connection fixture")
+            }
+        }
+        await router.refresh()
+        XCTAssertNil(router.config?.private_only)
+        try await router.edit { $0.private_only = true }
+        await router.refresh()
+        XCTAssertEqual(router.config?.private_only, true)
+        XCTAssertEqual(checks, 0)
+        let report = try await router.checkConnection(to: "asleep")
+        XCTAssertFalse(report.reachable)
+        XCTAssertEqual(report.transport, "Tailscale")
+        XCTAssertEqual(report.path, "unknown")
+        XCTAssertEqual(report.detail, "Relay is offline")
+        XCTAssertNotNil(report.checkedDate)
+        XCTAssertEqual(checks, 1)
+        XCTAssertEqual(router.config?.private_only, true)
+        try await router.edit { $0.private_only = false }
+        await router.refresh()
+        XCTAssertEqual(router.config?.private_only, false)
+        XCTAssertEqual(checks, 1)
     }
 
     @MainActor
@@ -97,13 +177,8 @@ final class RouterTests: XCTestCase {
             if request.url?.path == "/admin/status" { return statusData }
             XCTAssertEqual(request.url?.path, "/admin/config")
             if request.httpMethod == "PUT" {
-                var body = request.httpBody ?? Data()
-                if let stream = request.httpBodyStream {
-                    stream.open(); defer { stream.close() }
-                    var buffer = [UInt8](repeating: 0, count: 1024)
-                    while true { let n = stream.read(&buffer, maxLength: buffer.count); if n <= 0 { break }; body.append(buffer, count: n) }
-                }
-                let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                let json = try FixtureProtocol.jsonBody(request)
+                XCTAssertNil(json["private_only"])
                 XCTAssertEqual(json["extension_field"] as? Int, 9)
                 XCTAssertEqual(json["share_analytics"] as? Bool, false)
                 let pools = try XCTUnwrap(json["pools"] as? [[String: Any]])
@@ -115,6 +190,15 @@ final class RouterTests: XCTestCase {
         let router = Router(homeOverride: home, customSession: URLSession(configuration: sessionConfig))
         await router.refresh()
         XCTAssertEqual(router.online.count, 2)
+        XCTAssertEqual(router.resources.count, 4)
+        XCTAssertEqual(router.teamResources.map(\.id), ["gpu", "asleep"])
+        let offlinePeer = try XCTUnwrap(router.teamResources.last)
+        XCTAssertEqual(offlinePeer.availability, "Offline")
+        XCTAssertEqual(offlinePeer.device_name, "Office Mac mini")
+        XCTAssertTrue(offlinePeer.availableModels.isEmpty)
+        XCTAssertNil(offlinePeer.currentCapacity)
+        XCTAssertNil(offlinePeer.currentReservation)
+        XCTAssertNil(offlinePeer.availabilityDetail(privateOnly: false))
         XCTAssertEqual(router.workloads.count, 1)
         XCTAssertEqual(router.resources.first { $0.id == "gpu" }?.availability, "Busy")
         XCTAssertEqual(router.resources.first { $0.id == "cloud" }?.availability, "Online")

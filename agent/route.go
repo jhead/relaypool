@@ -123,13 +123,9 @@ func (a *Agent) candidatesLocked(pool, direct, exact string) ([]candidate, bool)
 			// already-resolved ID and still requires exact authorization.
 			actual := exact
 			if direct == "" {
-				ids := p.Models
-				if p.Local {
-					ids = selected(r.Models, r.Model)
-				}
-				actual = resolveModelID(ids, exact)
+				actual = resolveModelID(p.ConfiguredModels, exact)
 			}
-			if p.Local && actual != "" && slices.Contains(selected(r.Models, r.Model), actual) {
+			if actual != "" && slices.Contains(p.ConfiguredModels, actual) {
 				known = true
 			}
 			if actual == "" || !slices.Contains(p.Models, actual) {
@@ -206,7 +202,17 @@ func (a *Agent) finish(id, status string) {
 		a.history = a.history[:32]
 	}
 }
-func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string) {
+func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, privatePath bool) {
+	privateHost := a.privateOnly()
+	strict := privatePath || privateHost
+	if direct != "" && privateHost {
+		addr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+		if err := verifyPrivatePeer(r.Context(), r.RemoteAddr, addr); err != nil {
+			reject(w, 403, "private-only contributor requires a verified incoming Tailscale connection")
+			return
+		}
+	}
+
 	var body map[string]json.RawMessage
 	if e := decode(w, r, &body); e != nil {
 		reject(w, 400, e.Error())
@@ -251,8 +257,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string) {
 	a.mu.Unlock()
 	result := "failed"
 	defer func() { a.finish(work.ID, result) }()
-	// Revalidate discovery before disclosing a prompt to another member. A team
-	// switch or expired credential must never fall back to a cached remote URL.
+	// Legacy directories require an online authorization refresh before peer dispatch.
 	refreshed := false
 	tried := map[string]bool{}
 	capacityLimited := false
@@ -286,11 +291,20 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string) {
 			return
 		}
 		a.mu.Lock()
+		if direct != "" && a.cfg.PrivateOnly && !privateHost {
+			a.mu.Unlock()
+			reject(w, 403, "private-only routing was enabled; reconnect over Tailscale")
+			return
+		}
+		strict = strict || a.cfg.PrivateOnly
 		candidates, known := a.candidatesLocked(pool, direct, exact)
 		var c, hintedBusy candidate
 		var busy []Peer
 		for _, next := range candidates {
 			p := next.peer
+			if strict && !p.PrivateEligible {
+				continue
+			}
 			if tried[p.ID] {
 				continue
 			}
@@ -314,6 +328,9 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string) {
 			c = hintedBusy
 		}
 		paused := a.paused || direct != "" && !a.cfg.Contribute
+		if a.snap.GrantMode == localGrantMode {
+			refreshed = true
+		}
 		if !paused && c.peer.ID != "" && (c.peer.Local || refreshed) {
 			heldKey = c.slotKey()
 			heldLocal = c.peer.Local
@@ -330,6 +347,9 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string) {
 				trace.skip(p, "capacity")
 				skipped[p.ID] = true
 			}
+		}
+		if strict && len(tried) == 0 && code == 503 {
+			reason = "no eligible private inference route for this model or pool"
 		}
 		if c.peer.ID == "" && len(busy) > 0 {
 			code = 429
@@ -354,7 +374,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string) {
 		}
 		tried[c.peer.ID] = true
 		trace.startAttempt(c.peer)
-		resp, retry, st, e := a.attempt(ctx, body, c)
+		resp, retry, st, e := a.attempt(ctx, body, c, strict)
 		if e != nil {
 			if ctx.Err() != nil {
 				result = "cancelled"
@@ -459,7 +479,21 @@ func copyStream(w http.ResponseWriter, c *http.ResponseController, src io.Reader
 	}
 }
 
-func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c candidate) (*http.Response, bool, int, error) {
+func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c candidate, strict bool) (*http.Response, bool, int, error) {
+	client := a.client
+	path := "/chat/completions"
+	if strict {
+		if c.peer.Local && !c.backend.privateEligible() || !c.peer.Local && !c.peer.privateRelayEligible() {
+			return nil, true, 503, errPrivateTarget
+		}
+		if err := validateSharedChat(body); err != nil {
+			return nil, true, 400, err
+		}
+		client = a.privateClient
+		if !c.peer.Local {
+			path = "/private/chat/completions"
+		}
+	}
 	// Candidate-specific provider constraints must never carry into a fallback.
 	outgoing := make(map[string]json.RawMessage, len(body)+2)
 	for k, v := range body {
@@ -519,7 +553,7 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 	if e != nil {
 		return nil, false, 400, e
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", base+"/chat/completions", bytes.NewReader(raw))
+	req, e := http.NewRequestWithContext(ctx, "POST", base+path, bytes.NewReader(raw))
 	if e != nil {
 		return nil, false, 502, e
 	}
@@ -527,7 +561,7 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, e := a.client.Do(req)
+	resp, e := client.Do(req)
 	if e != nil {
 		var op *net.OpError
 		if errors.As(e, &op) && op.Op == "dial" {

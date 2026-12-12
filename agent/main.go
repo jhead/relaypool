@@ -24,6 +24,8 @@ const usage = `RelayPool — local inference router
        [--llama-url URL [--model MODEL ... | --all-models] [--api-key-env NAME] --advertise URL --listen HOST:PORT]
   relaypool models [--url URL] [--api-key-env NAME]
   relaypool status | config | pause | resume | invite | join CODE
+  relaypool check RESOURCE_ID_OR_NAME
+  relaypool private-only [on|off]
   relaypool devices | revoke DEVICE_ID
 
 RELAYPOOL_HOME overrides ~/.relaypool. RELAYPOOL_LISTEN overrides 127.0.0.1:11458.
@@ -87,6 +89,7 @@ func execute(args []string) error {
 	keyEnv := f.String("api-key-env", "", "Environment variable containing the llama.cpp API key")
 	advertise := f.String("advertise", c.AdvertiseURL, "Network origin for peer inference")
 	listen := f.String("listen", c.PeerListen, "Peer bind address")
+	privateOnly := f.Bool("private-only", c.PrivateOnly, "Limit inference to loopback and verified Tailscale routes")
 	share := f.Bool("share-analytics", c.ShareAnalytics, "Share metadata and usage from this router with its team")
 	slots := f.Int("max-concurrent", 0, "Maximum simultaneous requests for this llama resource (default 1)")
 	serve := f.Bool("serve", false, "Run after enrollment")
@@ -96,6 +99,7 @@ func execute(args []string) error {
 	if len(f.Args()) != 0 {
 		return errors.New(usage)
 	}
+	c.PrivateOnly = *privateOnly
 	c.ShareAnalytics = *share
 	c.ControlURL = strings.TrimRight(*control, "/")
 	c.DeviceName = *name
@@ -112,7 +116,15 @@ func execute(args []string) error {
 			return errors.New("model selection and --api-key-env require --llama-url")
 		}
 		opts := llamaEnrollment{Base: *llama, KeyEnv: *keyEnv, MaxConcurrent: *slots, Models: models, All: *all}
-		if e = opts.configure(ctx, a.jsonClient, &c); e != nil {
+		client := a.jsonClient
+		if c.PrivateOnly {
+			base, err := modelBase(*llama)
+			if err != nil || !privateTargetURL(base, true) {
+				return errors.New("private inference requires loopback or a Tailscale backend")
+			}
+			client = a.privateJSONClient
+		}
+		if e = opts.configure(ctx, client, &c); e != nil {
 			return e
 		}
 	}
@@ -153,13 +165,25 @@ func execute(args []string) error {
 	return nil
 }
 func cliRequest(dir string, args []string) error {
-	routes := map[string]string{"status": "/admin/status", "config": "/admin/config", "pause": "/admin/pause", "resume": "/admin/pause", "invite": "/admin/invites", "join": "/admin/invites/join", "devices": "/admin/devices", "revoke": "/admin/devices/"}
+	routes := map[string]string{"status": "/admin/status", "config": "/admin/config", "pause": "/admin/pause", "resume": "/admin/pause", "invite": "/admin/invites", "join": "/admin/invites/join", "devices": "/admin/devices", "revoke": "/admin/devices/", "check": "/admin/reachability", "private-only": "/admin/private-only"}
 	path, ok := routes[args[0]]
 	if !ok {
 		return errors.New(usage)
 	}
 	var in any
 	switch args[0] {
+	case "check":
+		if len(args) != 2 || strings.TrimSpace(args[1]) == "" || len(args[1]) > 256 {
+			return errors.New("usage: relaypool check RESOURCE_ID_OR_NAME (see relaypool status)")
+		}
+		in = map[string]string{"resource_id": args[1]}
+	case "private-only":
+		if len(args) > 2 || (len(args) == 2 && args[1] != "on" && args[1] != "off") {
+			return errors.New("usage: relaypool private-only [on|off]")
+		}
+		if len(args) == 2 {
+			in = map[string]bool{"private_only": args[1] == "on"}
+		}
 	case "revoke":
 		if len(args) != 2 || !idPattern.MatchString(args[1]) {
 			return errors.New("usage: relaypool revoke DEVICE_ID")
@@ -175,7 +199,7 @@ func cliRequest(dir string, args []string) error {
 		}
 		in = map[string]string{"code": args[1]}
 	}
-	if args[0] != "join" && args[0] != "revoke" && len(args) != 1 {
+	if args[0] != "join" && args[0] != "revoke" && args[0] != "check" && args[0] != "private-only" && len(args) != 1 {
 		return errors.New(usage)
 	}
 	token, e := os.ReadFile(filepath.Join(dir, "admin.token"))
@@ -212,6 +236,19 @@ func cliRequest(dir string, args []string) error {
 		return fmt.Errorf("cannot reach running daemon: %w", e)
 	}
 	defer resp.Body.Close()
+	if args[0] == "check" && resp.StatusCode == 200 {
+		var result reachabilityReport
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			return err
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			return err
+		}
+		if !result.Reachable {
+			return errors.New("connection check failed")
+		}
+		return nil
+	}
 	io.Copy(os.Stdout, io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)

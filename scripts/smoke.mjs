@@ -7,7 +7,8 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -164,7 +165,7 @@ async function main() {
     return (await poll.json()).token;
   }
   const excluded = await register("Separate team", "private");
-  const remoteID = randomUUID(), localID = randomUUID();
+  const remoteID = randomUUID(), localID = randomUUID(), openRouterID = randomUUID();
   const peerPort = await freePort();
   async function start(label, model, id, contribute) {
     const token = await register(label, "lab");
@@ -175,12 +176,18 @@ async function main() {
       peer_listen:"127.0.0.1:" + peerPort, advertise_url:local(peerPort),
       resources:[{id,name:label,kind:"llama",base_url:await backend(model,contribute?[model,"qwen/secondary:chat","hidden-model"]:[model]),model,models:contribute?[model,"qwen/secondary:chat"]:[model],api_key_env:"",rpm:0,monthly_usd:0,max_concurrent:contribute?2:1}],
       pools:contribute ? [] : [{name:"desk-first",members:[remoteID,id]},{name:"desktop-only",members:[remoteID]}]};
+    // A configured but unavailable paid backend must remain visible to a new teammate.
+    // An explicitly empty key prevents provider traffic during this fixture.
+    if (contribute && id === remoteID) config.resources.push({
+      id:openRouterID, name:"OpenRouter fallback", kind:"openrouter", base_url:"https://openrouter.ai/api/v1",
+      model:"test/offline", api_key_env:"RELAYPOOL_SMOKE_OFFLINE_KEY", rpm:1, monthly_usd:1, max_concurrent:1
+    });
     await writeFile(path.join(dir,"config.json"), JSON.stringify(config));
     await writeFile(path.join(dir,"identity.json"), JSON.stringify({url:origin,token}),{mode:0o600});
-    const child = spawn(binary, ["serve"], {env:{...process.env,RELAYPOOL_HOME:dir,RELAYPOOL_LISTEN:"127.0.0.1:" + port},stdio:["ignore","ignore","inherit"]});
+    const child = spawn(binary, ["serve"], {env:{...process.env,RELAYPOOL_SMOKE_OFFLINE_KEY:"",RELAYPOOL_HOME:dir,RELAYPOOL_LISTEN:"127.0.0.1:" + port},stdio:["ignore","ignore","inherit"]});
     children.add(child);
     const admin = await waitFor("agent startup", async () => (await readFile(path.join(dir, "admin.token"),"utf8")).trim());
-    return {base:local(port),token,admin,child};
+    return {base:local(port),token,admin,child,dir};
   }
   const desk = await start("Desktop", "desktop-model", remoteID, true);
   const client = await start("Mac", "mac-model", localID, false);
@@ -190,6 +197,14 @@ async function main() {
     const status = await res.json();
     return status.resources.some(r => r.id === remoteID && r.online);
   });
+  async function cli(device,...args) {
+    return promisify(execFile)(binary,args,{env:{...process.env,RELAYPOOL_HOME:device.dir,RELAYPOOL_LISTEN:new URL(device.base).host}});
+  }
+  assert.equal(JSON.parse((await cli(client,"check","Mac")).stdout).transport,"Loopback");
+  await cli(client,"private-only","on");
+  assert.equal(JSON.parse((await cli(client,"private-only")).stdout).private_only,true);
+  await assert.rejects(cli(client,"check","OpenRouter fallback"),e=>e.code===1 && JSON.parse(e.stdout).reachable===false);
+  await cli(client,"private-only","off");
   const secondClient = await start("Second client","spare-model",randomUUID(),false);
   await waitFor("second client discovery", async () => {
     const r=await fetch(secondClient.base+"/admin/status",{headers:auth(secondClient.admin)});
@@ -275,15 +290,47 @@ async function main() {
   assert.equal(moveInvite.status,200);
   const moved = await send(origin+"/v1/invites/join",await moveInvite.json(),auth(excluded));
   assert.equal(moved.status,200);
-  const stale = await send(member.base_url+"/chat/completions",request,auth(member.token));
+  // An issued grant remains usable through its bounded life. The old team cannot issue a new one.
+  assert.ok(!(await snapshot(origin,excluded)).resources.some(r=>r.id===remoteID));
+  const stale = await send(origin+"/v1/access",{token:member.token,resource_id:remoteID},auth(desk.token));
   assert.equal(stale.status,403);
+  const granted = await send(member.base_url+"/chat/completions",{...request,model:"desktop-model"},auth(member.token));
+  assert.equal(granted.status,200);
   const pause = await send(client.base+"/admin/pause",{paused:true},auth(client.admin));
   assert.equal(pause.status,200);
   assert.equal((await send(client.base+"/v1/chat/completions",request)).status,503);
   assert.equal((await send(client.base+"/admin/pause",{paused:false},auth(client.admin))).status,200);
   await stop(desk.child);
+  // Advance only the stopped relay's last heartbeat past its expiry in this disposable D1 database.
+  await db.prepare("UPDATE devices SET last_seen=0 WHERE id=?").bind(peer.device_id).run();
+  const newcomer = await start("New team device","new-local",randomUUID(),false);
+  await waitFor("offline resources visible on a newly enrolled device",async()=>{
+    const r = await fetch(newcomer.base+"/admin/status",{headers:auth(newcomer.admin)});
+    if (!r.ok) return false;
+    const {resources} = await r.json();
+    return [remoteID,openRouterID].every(id=>resources.some(item=>item.id===id && item.online===false));
+  });
+  const directory = await snapshot(origin,newcomer.token);
+  for (const id of [remoteID,openRouterID]) {
+    const resource = directory.resources.find(item=>item.id===id);
+    assert.equal(resource.online,false);
+    assert.equal(resource.token,"");
+  }
+  const visibleModels = await (await fetch(newcomer.base+"/v1/models")).json();
+  assert.ok(!visibleModels.data.some(model=>["desktop-model","test/offline"].includes(model.id)));
   assert.equal(JSON.parse(await infer()).choices[0].message.content, "mac-model");
-  console.log("PASS  OIDC device approval and polling, private discovery, peer routing, SSE, multi-client slot spillover, local and team analytics, invite and access revocation, pause/resume, offline failover");
+  const backupID=randomUUID();
+  await start("Evening relay","after-hours",backupID,true);
+  await waitFor("new grant for replacement relay", async () => {
+    const status=await (await fetch(newcomer.base+"/admin/status",{headers:auth(newcomer.admin)})).json();
+    return status.resources.some(r=>r.id===backupID && r.online);
+  });
+  await mf.dispose();
+  mf=undefined;
+  const offGrid=await send(newcomer.base+"/v1/chat/completions",{...request,model:"after-hours"});
+  assert.equal(offGrid.status,200,await offGrid.clone().text());
+  assert.equal((await offGrid.json()).choices[0].message.content,"after-hours");
+  console.log("PASS  OIDC device approval and polling, private discovery, peer routing, SSE, multi-client slot spillover, local and team analytics, invite and access revocation, pause/resume, offline inventory, failover, and team inference while the Worker is stopped");
 }
 try { await main(); } finally {
   releaseStreams();

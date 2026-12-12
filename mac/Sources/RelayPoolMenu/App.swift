@@ -123,7 +123,7 @@ struct Tray: View {
                 }
 
                 HStack {
-                    Label("\(router.online.count) online", systemImage: "cpu")
+                    Label("\(router.online.count) of \(router.resources.count) online", systemImage: "cpu")
                     Spacer()
                     let active = router.workloads.filter { ["active", "running"].contains($0.status) }.count
                     Label("\(active) active", systemImage: "waveform.path.ecg")

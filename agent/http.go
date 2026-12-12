@@ -76,7 +76,7 @@ func (a *Agent) localHTTP(w http.ResponseWriter, r *http.Request) {
 		a.mu.RUnlock()
 		send(w, 200, map[string]any{"object": "list", "data": models})
 	case "POST /v1/chat/completions":
-		a.route(w, r, "")
+		a.route(w, r, "", false)
 	default:
 		reject(w, 404, "unknown route")
 	}
@@ -90,7 +90,7 @@ func (a *Agent) modelListLocked() []map[string]string {
 	}
 	exact := map[string]bool{}
 	for _, p := range a.peersLocked() {
-		if !p.Online {
+		if !p.Online || a.cfg.PrivateOnly && !p.PrivateEligible {
 			continue
 		}
 		for _, m := range p.Models {
@@ -143,10 +143,30 @@ func (a *Agent) adminHTTP(w http.ResponseWriter, r *http.Request) {
 		var query discoveryRequest
 		if e = decode(w, r, &query); e == nil {
 			var catalog modelCatalog
-			catalog, e = discoverBackend(r.Context(), a.jsonClient, query)
+			catalog, e = a.discoverModels(r.Context(), query)
 			if e == nil {
 				send(w, 200, catalog)
 				return
+			}
+		}
+	case "POST /admin/reachability":
+		a.checkResource(w, r)
+		return
+	case "GET /admin/private-only":
+		a.mu.RLock()
+		enabled := a.cfg.PrivateOnly
+		a.mu.RUnlock()
+		send(w, 200, map[string]bool{"private_only": enabled})
+		return
+	case "POST /admin/private-only":
+		var change struct {
+			Enabled *bool `json:"private_only"`
+		}
+		if e = decode(w, r, &change); e == nil {
+			if change.Enabled == nil {
+				e = errors.New("private_only required")
+			} else {
+				e = a.setPrivateMode(*change.Enabled)
 			}
 		}
 	case "GET /admin/devices":
@@ -254,10 +274,13 @@ func (a *Agent) adminHTTP(w http.ResponseWriter, r *http.Request) {
 func (a *Agent) peerHTTP(w http.ResponseWriter, r *http.Request) {
 	// Only this narrow inference handler is mounted on the non-loopback listener.
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if r.Method != "POST" || len(parts) != 5 || parts[0] != "peer" || parts[2] != "v1" || parts[3] != "chat" || parts[4] != "completions" || !idPattern.MatchString(parts[1]) {
+	privatePath := len(parts) == 6 && parts[3] == "private" && parts[4] == "chat" && parts[5] == "completions"
+	standardPath := len(parts) == 5 && parts[3] == "chat" && parts[4] == "completions"
+	if r.Method != "POST" || !(standardPath || privatePath) || parts[0] != "peer" || !idPattern.MatchString(parts[1]) || parts[2] != "v1" {
 		reject(w, 404, "unknown route")
 		return
 	}
+
 	if r.Header.Get("Origin") != "" || bearer(r) == "" {
 		reject(w, 401, "peer ticket required")
 		return
@@ -275,13 +298,13 @@ func (a *Agent) peerHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, 429, "peer authorization is busy")
 		return
 	}
-	st, e := a.cloud(r.Context(), "/v1/access", map[string]string{"token": bearer(r), "resource_id": parts[1]}, nil)
+	st, e := a.authorizePeer(r.Context(), parts[1], bearer(r))
 	<-a.accessSlots
 	if e != nil || st != 200 {
 		reject(w, 403, "peer ticket denied")
 		return
 	}
-	a.route(w, r, parts[1])
+	a.route(w, r, parts[1], privatePath)
 }
 func (a *Agent) verifyCredit(ctx context.Context, r Resource, key string) error {
 	if key == "" {

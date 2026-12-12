@@ -89,6 +89,14 @@ struct DevicePage: View {
                     }
                 }
             }
+            Panel {
+                Toggle("Private inference", isOn: Binding(
+                    get: { router.privateInference },
+                    set: { enabled in router.act { try await router.edit { $0.private_only = enabled } } }
+                )).font(.headline).toggleStyle(.switch).disabled(router.busy)
+                Text("Use only loopback or Tailscale connections to relays and inference backends. This excludes OpenRouter and public endpoints. Cloudflare manages team access, and Tailscale may use a DERP relay.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             Panel { KeepAwakeControls(wake: router.wake) }
             SectionTitle(title: "Routed through this Mac", count: config.resources.count)
             Panel {
@@ -111,8 +119,12 @@ struct DevicePage: View {
                                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                                 .accessibilityLabel("Options for " + backend.name)
                             }
-                            ResourceModelsButton(models: backend.models, configured: true)
                             let live = router.resources.first { $0.id == backend.id }
+                            HStack {
+                                ResourceModelsButton(models: backend.models, configured: true)
+                                Spacer(minLength: 4)
+                                if let live { ResourceStatus(resource: live) }
+                            }
                             HStack(spacing: 8) {
                                 Text(backend.kind == "openrouter" ? "OpenRouter" : "llama.cpp")
                                 Text("·").accessibilityHidden(true)
@@ -120,13 +132,19 @@ struct DevicePage: View {
                             }.font(.caption).foregroundStyle(.secondary)
                             if backend.kind == "openrouter" {
                                 Text("\(backend.rpm) requests per minute").font(.caption).foregroundStyle(.secondary)
-                                SpendReservation(reserved: live?.reserved_usd, ceiling: backend.monthly_usd)
+                                if live?.online == true {
+                                    SpendReservation(reserved: live?.currentReservation, ceiling: backend.monthly_usd)
+                                } else {
+                                    Text("Local ceiling \(backend.monthly_usd, format: .currency(code: "USD"))")
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
                             }
                             if let detail = live?.detail, !detail.isEmpty {
                                 Label(detail, systemImage: "exclamationmark.circle")
                                     .font(.caption).foregroundStyle(Ink.warning)
                                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                             }
+                            CheckConnectionButton(router: router, resourceID: backend.id, name: backend.name)
                         }
                     }
                 }
@@ -307,7 +325,7 @@ private struct BackendEditor: View {
                         .textFieldStyle(.roundedBorder)
                 }
             } header: { Text("Connection") } footer: {
-                Text("This Mac connects to the backend. If you share it, teammates’ requests pass through this Mac, even for Tailscale and OpenRouter endpoints.")
+                Text("Shared requests reach this backend through this Mac. If another device already shares it, use its entry in Overview.")
             }
             Section("Credentials") {
                 Field(title: "API key environment variable") {
@@ -415,12 +433,14 @@ struct PoolsPage: View {
                         let resource = router.resources.first { $0.id == member }
                         HStack {
                             Text("\(index + 1)").font(.caption.monospacedDigit()).frame(width: 18)
-                            Text(resource?.name ?? member).lineLimit(2).help(resource?.name ?? member)
-                            Spacer(minLength: 4)
-                            if let resource {
-                                StatusDot(color: resource.online ? (resource.full ? Ink.warning : Ink.teal) : .secondary)
-                                Text(resource.availability).font(.caption).foregroundStyle(.secondary).fixedSize()
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(resource?.name ?? member).lineLimit(2).help(resource?.name ?? member)
+                                if let device = resource?.device_name, !device.isEmpty {
+                                    Text("via \(device)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
                             }
+                            Spacer(minLength: 4)
+                            ResourceStatus(resource: resource)
                         }.font(.callout).accessibilityElement(children: .combine)
                     }
                 }
@@ -536,6 +556,18 @@ struct TeamPage: View {
                     }.font(.callout)
                 }
             }
+            let resources = router.teamResources
+            if !resources.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        SectionTitle(title: "Team resources")
+                        Spacer()
+                        Text("\(resources.filter(\.online).count) of \(resources.count) online")
+                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Panel { ResourceInventory(router: router, resources: resources) }
+                }
+            }
             Panel {
                 Toggle("Share request metrics with team", isOn: Binding(
                     get: { router.config?.share_analytics ?? false },
@@ -574,8 +606,8 @@ struct TeamPage: View {
                 SectionTitle(title: "Across RelayPool")
                 Panel {
                     HStack(spacing: 24) {
-                        Label(stats.devices == 1 ? "1 device" : "\(stats.devices) devices", systemImage: "desktopcomputer")
-                        Label(stats.resources == 1 ? "1 resource" : "\(stats.resources) resources", systemImage: "cpu")
+                        Label(stats.devices == 1 ? "1 device online" : "\(stats.devices) devices online", systemImage: "desktopcomputer")
+                        Label(stats.resources == 1 ? "1 resource online" : "\(stats.resources) resources online", systemImage: "cpu")
                     }.font(.callout.weight(.medium))
                 }
             }
