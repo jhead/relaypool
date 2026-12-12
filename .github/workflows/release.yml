@@ -212,7 +212,9 @@ jobs:
             gh release upload "$tag" "${files[@]}" --clobber
           fi
           expected=$(printf '%s\n' "${files[@]}" | sort)
-          actual=$(gh release view "$tag" --json assets --jq '.assets[].name' | sort)
+          # The APT workflow attaches versioned Debian packages after publication.
+          actual=$(gh release view "$tag" --json assets --jq '.assets[].name' | \
+            awk -v pkg="relaypool_${tag#v}-1_" '$0 != pkg "amd64.deb" && $0 != pkg "arm64.deb"' | sort)
           test "$expected" = "$actual"
           gh release download "$tag" --dir "$RUNNER_TEMP/release-check"
           cmp SHA256SUMS "$RUNNER_TEMP/release-check/SHA256SUMS"

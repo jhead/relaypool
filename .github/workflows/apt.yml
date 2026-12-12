@@ -1,0 +1,113 @@
+name: Publish APT repository
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+permissions:
+  contents: read
+concurrency:
+  group: apt-stable
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-24.04
+    environment: apt-publish
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: apt-index
+          path: index
+      - name: Verify released Linux archives
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/release.json"
+          tag=$(jq -r .tag_name "$RUNNER_TEMP/release.json")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -d "$(jq -r .published_at "$RUNNER_TEMP/release.json")" +%s)" >> "$GITHUB_OUTPUT"
+          mkdir downloads
+          cd downloads
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p 'RelayPool-linux-*.tar.gz' -p SHA256SUMS
+          for arch in amd64 arm64; do
+            file="RelayPool-linux-$arch.tar.gz"
+            awk -v file="$file" '$2 == file {print; n++} END {exit n != 1}' SHA256SUMS | sha256sum -c -
+          done
+      - name: Install packaging tools
+        run: sudo apt-get update -qq && sudo apt-get install -y apt-utils dpkg-dev
+      - name: Build packages and sign indices
+        env:
+          APT_ARCHIVE_KEY: ${{ secrets.APT_ARCHIVE_KEY }}
+          TAG: ${{ steps.release.outputs.tag }}
+          SOURCE_DATE_EPOCH: ${{ steps.release.outputs.epoch }}
+        run: |
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill all; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s' "$APT_ARCHIVE_KEY" | gpg --batch --import
+          unset APT_ARCHIVE_KEY
+          scripts/build-apt-repo.sh "${TAG#v}" downloads index
+      - name: Test signed APT installation and the systemd user service
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          site="$RUNNER_TEMP/apt-test"
+          mkdir -p "$site/pool/$version"
+          cp -R index/dists "$site/"
+          cp downloads/*.deb "$site/pool/$version/"
+          python3 -m http.server 18786 --bind 127.0.0.1 --directory "$site" > "$RUNNER_TEMP/apt-test.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          sed 's|https://relaypool.jxh.io/apt|http://127.0.0.1:18786|' index/relaypool.sources | sudo tee /etc/apt/sources.list.d/relaypool.sources >/dev/null
+          sudo apt-get -o APT::Update::Error-Mode=any update -o Dir::Etc::sourcelist=sources.list.d/relaypool.sources -o Dir::Etc::sourceparts=-
+          sudo apt-get install -y "relaypool=$version-1"
+          /usr/bin/relaypool --help
+          uid=$(id -u)
+          sudo systemctl start "user@$uid.service"
+          export XDG_RUNTIME_DIR="/run/user/$uid"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          systemctl --user daemon-reload
+          systemctl --user enable --now relaypool.service
+          for attempt in {1..20}; do
+            if /usr/bin/relaypool status > /dev/null; then break; fi
+            sleep 1
+          done
+          /usr/bin/relaypool status > /dev/null
+          systemctl --user is-enabled relaypool.service
+          systemctl --user is-active relaypool.service
+          systemctl --user stop relaypool.service
+      - name: Publish versioned packages before switching the signed index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for deb in downloads/*.deb; do
+            name=$(basename "$deb")
+            digest=$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name == \"$name\") | .digest")
+            if [[ -n "$digest" ]]; then
+              test "$digest" = "sha256:$(sha256sum "$deb" | cut -d' ' -f1)"
+            else
+              gh release upload "$TAG" "$deb"
+            fi
+          done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          cd index
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add archive-key.asc relaypool.sources dists
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish RelayPool packages for $TAG"
+            git push origin HEAD:apt-index
+          fi

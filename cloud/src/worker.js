@@ -1,3 +1,4 @@
+import { aptDownload } from "./apt.js";
 import { db, HttpError, json, now, requireValue } from "./common.js";
 import { analytics, ingest, RETENTION_MS } from "./telemetry.js";
 import { activate, beginLogin, callback, poll, start } from "./enrollment.js";
@@ -6,6 +7,11 @@ import { access, authenticate, heartbeat, invite, join, revoke, snapshot } from 
 async function handle(request, env) {
   const url = new URL(request.url), path = url.pathname;
   requireValue(url.origin === env.PUBLIC_ORIGIN, 400, "Control plane origin does not match PUBLIC_ORIGIN");
+  if (path.startsWith("/apt/") && (request.method === "GET" || request.method === "HEAD")) {
+    const download = aptDownload(path);
+    requireValue(download, 404, "Unknown APT repository file");
+    return Response.redirect(download, 302);
+  }
   const route = request.method + " " + path;
   if (path.startsWith("/v1/enroll/") || path === "/activate" || path === "/auth/callback") {
     const { success } = await env.PUBLIC_LIMIT.limit({ key: path + ":" + (request.headers.get("CF-Connecting-IP") || "local") });

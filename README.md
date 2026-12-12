@@ -28,6 +28,45 @@ A routing-only Mac can skip the llama.cpp steps. Once its device is enrolled, it
 
 ## Connect your devices
 
+### Install with APT on Ubuntu or Debian
+
+On Ubuntu 22.04 or newer (including WSL), or Debian 12 or newer, register the signed repository once and install the package. It includes the CLI and a systemd user service for amd64 and arm64.
+
+```sh
+curl -fsSLo /tmp/relaypool.sources https://relaypool.jxh.io/apt/relaypool.sources &&
+  sudo install -m 0644 /tmp/relaypool.sources /etc/apt/sources.list.d/relaypool.sources &&
+  sudo apt update && sudo apt install relaypool
+```
+
+Enroll a new device as your normal user, then start the service. For a contributor, add your llama.cpp and Tailscale flags to the enrollment command. [Contributor setup](agent/README.md)
+
+```sh
+/usr/bin/relaypool enroll --control https://relaypool.jxh.io
+systemctl --user daemon-reload
+systemctl --user enable --now relaypool.service
+```
+
+Inspect the service with `systemctl --user status relaypool` and follow its logs with `journalctl --user -u relaypool -f`. To keep the user service running after logout on a booted Linux system, use `sudo loginctl enable-linger "$USER"`. WSL also needs a running distro and systemd. Without a user manager, use `/usr/bin/relaypool serve` in a terminal.
+
+**Upgrades.** Run `sudo apt update && sudo apt install --only-upgrade relaypool` and restart the running router with `systemctl --user restart relaypool` when active requests have finished.
+
+**Switching from the shell installer.** Existing devices can reuse their enrollment and resources. After installing the package, run the following as the account that ran the original installer. This moves the legacy binary and unit to a backup, then starts the packaged unit. Review any custom unit changes before migrating.
+
+```sh
+(
+  set -eu
+  saved=$(mktemp -d "$HOME/.relaypool-install-backup.XXXXXX")
+  systemctl --user stop relaypool.service
+  unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/relaypool.service"
+  if [ -f "$unit" ]; then mv "$unit" "$saved/relaypool.service"; fi
+  if [ -f "$HOME/.local/bin/relaypool" ]; then mv "$HOME/.local/bin/relaypool" "$saved/relaypool"; fi
+  systemctl --user daemon-reload
+  systemctl --user reenable relaypool.service
+  systemctl --user start relaypool.service
+)
+hash -r
+```
+
 ### Install the RTX contributor directly in WSL Ubuntu
 
 Start your CUDA llama.cpp server, then run this in Ubuntu as your normal user:

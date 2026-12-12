@@ -51,3 +51,9 @@ With all five files in one directory, run `shasum -a 256 -c SHA256SUMS` on macOS
 ## Update the hosted Linux installer
 
 The public WSL command downloads its installer from `relaypool.jxh.io`. Updating that installer is a separate Cloudflare deployment. Download both Linux archives from the chosen GitHub release and compare their hashes to its `SHA256SUMS`. Run `./scripts/prepare-linux-downloads.sh /path/to/archives` in this checkout. The script stages content-addressed archives and embeds their expected checksums in the bootstrap script. Apply pending D1 migrations and deploy the Worker using the operator's private Wrangler configuration. [Cloudflare deployment guide](cloud/README.md)
+
+## Signed APT repository
+
+After a tagged GitHub release succeeds, the APT workflow verifies both published Linux archives, packages the router at `/usr/bin/relaypool` with a systemd user unit, and attaches the two versioned Debian packages to the release. It then signs and pushes the stable repository metadata to the `apt-index` branch. The Cloudflare Worker serves the entry point at `https://relaypool.jxh.io/apt`. APT authenticates downloads with the repository-specific public key embedded in `relaypool.sources`. The signing fingerprint is `5A27 131C A5BE 2F27 4991 AFCD 60BF C59A 7165 8707`.
+
+For a retry or an existing release, run the **Publish APT repository** workflow on `main`. It selects the latest published stable release and verifies any existing packages before advertising them. The dedicated secret `APT_ARCHIVE_KEY` lives in the main-only `apt-publish` environment. [APT workflow](.github/workflows/apt.yml)
