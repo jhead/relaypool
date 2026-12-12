@@ -1,6 +1,7 @@
 name: Release
 
 on:
+  workflow_dispatch: # Repackage the published ZIP at a vX.Y.Z-dmg tag.
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
@@ -27,12 +28,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          tag="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF_TYPE" == tag && "$tag" == *-dmg ]]
+            tag="${tag%-dmg}"
+          fi
+          export RELEASE_TAG="$tag"
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           python3 - <<'PY'
           import os, plistlib
           with open("mac/Packaging/Info.plist", "rb") as source:
               version = plistlib.load(source)["CFBundleShortVersionString"]
-          tag = os.environ["GITHUB_REF_NAME"]
+          tag = os.environ["RELEASE_TAG"]
           if tag != f"v{version}":
               raise SystemExit(f"Tag {tag} does not match bundle version {version}")
           PY
@@ -44,6 +51,7 @@ jobs:
 
   linux:
     name: Build Linux archives
+    if: github.event_name == 'push'
     needs: tests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -93,9 +101,10 @@ jobs:
     needs: tests
     runs-on: macos-15
     environment: release
-    timeout-minutes: 90
+    timeout-minutes: 120
     outputs:
       sha256: ${{ steps.hash.outputs.sha256 }}
+      dmg: ${{ steps.hash.outputs.dmg }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,6 +113,19 @@ jobs:
         with:
           go-version: stable
           cache: false
+      - name: Fetch the verified ZIP for disk image backfill
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          tag="${GITHUB_REF_NAME%-dmg}"
+          zip=RelayPool-macOS-arm64.zip
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$zip" --pattern SHA256SUMS
+          awk -v zip="$zip" '$2 == zip {print; found++} END {exit found != 1}' SHA256SUMS > zip.sha256
+          shasum -a 256 -c zip.sha256
+          unzip -p "$zip" RelayPool.app/Contents/Info.plist > package.plist
+          test "v$(plutil -extract CFBundleShortVersionString raw package.plist)" = "$tag"
       - name: Sign, notarize and staple
         env:
           MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
@@ -114,12 +136,19 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           test "$(uname -m)" = arm64
-          bash mac/ci-release.sh "$RUNNER_TEMP/assets"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            bash mac/ci-release.sh "$RUNNER_TEMP/assets" "$RUNNER_TEMP/RelayPool-macOS-arm64.zip"
+          else
+            bash mac/ci-release.sh "$RUNNER_TEMP/assets"
+          fi
       - name: Verify packaged version and record digest
         id: hash
         shell: bash
         run: |
           set -euo pipefail
+          dmg="$RUNNER_TEMP/assets/RelayPool-macOS-arm64.dmg"
+          echo "dmg=$(shasum -a 256 "$dmg" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 0; fi
           zip="$RUNNER_TEMP/assets/RelayPool-macOS-arm64.zip"
           unzip -p "$zip" RelayPool.app/Contents/Info.plist > "$RUNNER_TEMP/package.plist"
           version=$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/package.plist")
@@ -128,7 +157,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mac-package
-          path: ${{ runner.temp }}/assets/RelayPool-macOS-arm64.zip
+          path: ${{ runner.temp }}/assets/RelayPool-macOS-arm64.*
           if-no-files-found: error
           overwrite: true
           compression-level: 0
@@ -155,10 +184,12 @@ jobs:
           LINUX_AMD64: ${{ needs.linux.outputs.amd64 }}
           LINUX_ARM64: ${{ needs.linux.outputs.arm64 }}
           MAC_ARM64: ${{ needs.mac.outputs.sha256 }}
+          MAC_DMG: ${{ needs.mac.outputs.dmg }}
         run: |
           printf '%s  %s\n' \
             "$LINUX_AMD64" RelayPool-linux-amd64.tar.gz \
             "$LINUX_ARM64" RelayPool-linux-arm64.tar.gz \
+            "$MAC_DMG" RelayPool-macOS-arm64.dmg \
             "$MAC_ARM64" RelayPool-macOS-arm64.zip > SHA256SUMS
           sha256sum --check --strict SHA256SUMS
       - name: Publish verified release
@@ -176,7 +207,7 @@ jobs:
             gh release create "$tag" --verify-tag --draft --generate-notes --title "RelayPool $tag"
             draft=true
           fi
-          files=(RelayPool-linux-amd64.tar.gz RelayPool-linux-arm64.tar.gz RelayPool-macOS-arm64.zip SHA256SUMS)
+          files=(RelayPool-linux-amd64.tar.gz RelayPool-linux-arm64.tar.gz RelayPool-macOS-arm64.zip RelayPool-macOS-arm64.dmg SHA256SUMS)
           if [[ "$draft" == true ]]; then
             gh release upload "$tag" "${files[@]}" --clobber
           fi

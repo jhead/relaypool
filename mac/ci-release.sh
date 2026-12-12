@@ -6,7 +6,8 @@ set -euo pipefail
 umask 077
 
 fail() { printf 'RelayPool release: %s\n' "$*" >&2; exit 1; }
-[[ $# -eq 1 ]] || fail "usage: mac/ci-release.sh <artifact-directory>"
+[[ $# -eq 1 || $# -eq 2 ]] || fail "usage: mac/ci-release.sh <artifact-directory> [released-app.zip]"
+released_zip="${2:-}"
 [[ "$(uname -s)" == Darwin ]] || fail "a macOS runner with Xcode is required"
 : "${MACOS_DEVELOPER_ID_P12_BASE64:?missing Developer ID Application PKCS#12}"
 : "${MACOS_DEVELOPER_ID_P12_PASSWORD:?missing PKCS#12 password}"
@@ -63,10 +64,13 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Build before importing private keys. Real distribution signatures are applied
-# explicitly below, inside-out, to the finished bundle.
-(umask 022; RELAYPOOL_SIGN_IDENTITY=- "$mac_dir/build-app.sh" "$scratch/build")
 app="$scratch/build/RelayPool.app"
+if [[ -n "$released_zip" ]]; then
+    mkdir -p "$scratch/build"
+    ditto -x -k "$released_zip" "$scratch/build"
+else
+    (umask 022; RELAYPOOL_SIGN_IDENTITY=- "$mac_dir/build-app.sh" "$scratch/build")
+fi
 helper="$app/Contents/Helpers/relaypool"
 [[ -x "$helper" && -x "$app/Contents/MacOS/RelayPoolMenu" ]] || fail "app or router helper missing"
 for executable in "$helper" "$app/Contents/MacOS/RelayPoolMenu"; do
@@ -108,9 +112,6 @@ identity="$(awk -v team="$APPLE_TEAM_ID" '
 [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] ||
     fail "expected exactly one valid Developer ID Application identity for team $APPLE_TEAM_ID in the dedicated .p12"
 
-sign=(--force --sign "$identity" --keychain "$keychain" --options runtime --timestamp)
-codesign "${sign[@]}" --identifier app.relaypool.router "$helper"
-codesign "${sign[@]}" "$app"
 verify_signature() {
     local path="$1" identifier="$2" details requirement
     requirement="identifier \"$identifier\" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
@@ -125,25 +126,60 @@ verify_bundle() {
     verify_signature "$bundle/Contents/Helpers/relaypool" app.relaypool.router
     verify_signature "$bundle" app.relaypool.menu
 }
-verify_bundle "$app"
-
-ditto -c -k --sequesterRsrc --keepParent "$app" "$scratch/submit.zip"
 auth=(--key "$p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID")
-response="$scratch/notary.json"
-notary_exit=0
-xcrun notarytool submit "$scratch/submit.zip" "${auth[@]}" --wait --timeout 45m --output-format json > "$response" || notary_exit=$?
-submission_id="$(plutil -extract id raw -o - "$response" 2>/dev/null || true)"
-status="$(plutil -extract status raw -o - "$response" 2>/dev/null || true)"
-if [[ $notary_exit -ne 0 || "$status" != Accepted || ! "$submission_id" =~ $uuid_pattern ]]; then
-    printf 'Notarization did not complete successfully (status %s, submission %s).\n' "${status:-unknown}" "${submission_id:-unknown}" >&2
-    if [[ "$submission_id" =~ $uuid_pattern ]]; then
-        xcrun notarytool log "$submission_id" "${auth[@]}" >&2 || true
+notarize() {
+    local response notary_exit submission_id status
+    response="$scratch/notary.json"
+    notary_exit=0
+    xcrun notarytool submit "$1" "${auth[@]}" --wait --timeout 45m --output-format json > "$response" || notary_exit=$?
+    submission_id="$(plutil -extract id raw -o - "$response" 2>/dev/null || true)"
+    status="$(plutil -extract status raw -o - "$response" 2>/dev/null || true)"
+    if [[ $notary_exit -ne 0 || "$status" != Accepted || ! "$submission_id" =~ $uuid_pattern ]]; then
+        printf 'Notarization did not complete successfully (status %s, submission %s).\n' "${status:-unknown}" "${submission_id:-unknown}" >&2
+        if [[ "$submission_id" =~ $uuid_pattern ]]; then
+            xcrun notarytool log "$submission_id" "${auth[@]}" >&2 || true
+        fi
+        exit 1
     fi
-    exit 1
+    printf 'Apple accepted notarization submission %s.\n' "$submission_id"
+}
+if [[ -z "$released_zip" ]]; then
+    sign=(--force --sign "$identity" --keychain "$keychain" --options runtime --timestamp)
+    codesign "${sign[@]}" --identifier app.relaypool.router "$helper"
+    codesign "${sign[@]}" "$app"
+    verify_bundle "$app"
+    ditto -c -k --sequesterRsrc --keepParent "$app" "$scratch/submit.zip"
+    notarize "$scratch/submit.zip"
+    xcrun stapler staple "$app"
 fi
+verify_bundle "$app"
+xcrun stapler validate "$app"
+spctl --assess --type execute --verbose=4 "$app"
+
+# Finder uses the source folder's mode for the root of the mounted volume.
+image_root="$scratch/image"
+mkdir -m 0755 "$image_root"
+ditto "$app" "$image_root/RelayPool.app"
+ln -s /Applications "$image_root/Applications"
+dmg="$scratch/RelayPool-macOS-$release_arch.dmg"
+hdiutil create -volname RelayPool -fs HFS+ -format UDZO -srcfolder "$image_root" "$dmg"
+codesign --sign "$identity" --keychain "$keychain" --timestamp --identifier app.relaypool.menu.diskimage "$dmg"
+notarize "$dmg"
 rm -f "$p8"
-printf 'Apple accepted notarization submission %s.\n' "$submission_id"
-xcrun stapler staple "$app"
+xcrun stapler staple "$dmg"
+codesign --verify --strict "$dmg"
+xcrun stapler validate "$dmg"
+spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
+hdiutil verify "$dmg"
+chmod 0644 "$dmg"
+dmg_output="$artifacts/$(basename "$dmg")"
+[[ ! -e "$dmg_output" && ! -L "$dmg_output" ]] || fail "artifact already exists: $dmg_output"
+stage_zip="$(mktemp "$artifacts/.relaypool-image.XXXXXXXX")"
+cp -p "$dmg" "$stage_zip"
+ln "$stage_zip" "$dmg_output"
+rm -f "$stage_zip"
+stage_zip=""
+if [[ -n "$released_zip" ]]; then exit 0; fi
 
 # Check the actual archive our release job will distribute, including its ticket.
 stage_zip="$(mktemp "$artifacts/.relaypool-archive.XXXXXXXX")"

@@ -10,7 +10,7 @@ Model routing ignores differences in ASCII capitalization across backends. Each 
 
 ## Start on a Mac
 
-1. Download `RelayPool-macOS-arm64.zip` from [GitHub Releases](https://github.com/jhead/relaypool/releases), extract it and launch **RelayPool.app**. The menu bar item opens the dashboard and provides endpoint and pause controls. The app starts its bundled router.
+1. Download `RelayPool-macOS-arm64.dmg` from [GitHub Releases](https://github.com/jhead/relaypool/releases), open it, and drag **RelayPool** to **Applications**. Launch it from Applications. The menu bar item opens the dashboard and provides endpoint and pause controls. The app starts its bundled router.
 2. For a local trial, run a Metal-enabled `llama-server` on this Mac with a GGUF model you already have. Giving it an alias makes the model ID predictable.
    ```sh
    llama-server -m /path/to/model.gguf --alias m4-chat --host 127.0.0.1 --port 8080 -ngl 99

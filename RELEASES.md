@@ -40,12 +40,13 @@ Linux builds use Go on the hosted Ubuntu runner. GitHub issues the publishing jo
 
 | Release asset | Contents |
 | --- | --- |
+| `RelayPool-macOS-arm64.dmg` | Signed and notarized Apple Silicon disk image with an Applications shortcut |
 | `RelayPool-macOS-arm64.zip` | `RelayPool.app` for Apple Silicon |
 | `RelayPool-linux-amd64.tar.gz` | Linux CLI, installer, systemd service and router guide for x86-64, including WSL |
 | `RelayPool-linux-arm64.tar.gz` | The same Linux bundle for ARM64 |
-| `SHA256SUMS` | SHA-256 digests for the three archives |
+| `SHA256SUMS` | SHA-256 digests for the four downloads |
 
-With all four files in one directory, run `shasum -a 256 -c SHA256SUMS` on macOS or `sha256sum -c SHA256SUMS` on Linux to verify the downloads.
+With all five files in one directory, run `shasum -a 256 -c SHA256SUMS` on macOS or `sha256sum -c SHA256SUMS` on Linux to verify the downloads.
 
 ## Update the hosted Linux installer
 
