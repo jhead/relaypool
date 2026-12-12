@@ -1,0 +1,40 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Acquire-By-Hash: yes
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Sat, 12 Dec 2026 00:26:57 +0000
+Label: RelayPool
+Origin: RelayPool
+Suite: stable
+MD5Sum:
+ 43724a88d1009c79ea6c7b85c86daf9b              541 main/binary-amd64/Packages
+ 9bee669f8f4968ca79cebba0fcabbc02              399 main/binary-amd64/Packages.gz
+ b6a37150463350877e0c29ab9c0df2a2              541 main/binary-arm64/Packages
+ 24961b447227f424c8628e618fb05ab4              400 main/binary-arm64/Packages.gz
+SHA1:
+ 5fe0c0860fa064b5dd6b67e9516fa7b4e9788710              541 main/binary-amd64/Packages
+ 6f4195cd5a240e1bac94b01cc21533f7815e1e55              399 main/binary-amd64/Packages.gz
+ 06135b26a0ce28ee2b12f0d7021d1268a0ae95f5              541 main/binary-arm64/Packages
+ d782fe6801fbbed6054455232e7e4a91369d8e79              400 main/binary-arm64/Packages.gz
+SHA256:
+ b95099bbc16cebb38502dde2f1d0ee176b47552548aa70b2dae3057d94bf23e8              541 main/binary-amd64/Packages
+ c8b44a6f42080c7747784bf1674e336bebd33306275a67f0f404d62d2041fbb3              399 main/binary-amd64/Packages.gz
+ 66a8dfed553b26c5a0edfaee1dcf5f28a802d77c7b7ac51e288618888722e3aa              541 main/binary-arm64/Packages
+ bc34d7437fddcfbf5b0400c138afcf7d5c565c44677855ba8b821dc05b0c51f1              400 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQGzBAEBCAAdFiEEWicTHKW+LydJka/NYL/FmnFlhwcFAmsclNEACgkQYL/FmnFl
+hwftswv/T6HHDujnWrEF35eBhV8UPLqyxvIYuFCUzfJJgr8ntvnwckWDQpOxg8td
+rzXQRpiIMIUDRFgwqJS+OQjg0vZNQGeMGxqgAjmNmIWiYNQCyN8y3EJ+q3g10fz+
+Eo2D0SObcZzq80k6uxH90eq2CSyYwJcPk2FWmo7ZpId12xsPOzppbLlBIMZEjC02
+dUSNfm1WCbiL3ILUX5HPb5I/8zKGa3ADf0rKj+rr1HKIe+2tAtAhms2ThZizCrS5
+hnVyuCEpy6liQ5EbCEbZoAjzb6FDicCL0n7VjDAy/xo8e1L605Liyb6mGvzz6Jf6
+c/woDXFqoDtjS8jBGrWhQFaKepNXhQFeDCWNpwOYhl93i7xrX6aw962+xXA6Uv9C
+qARRBPD8zC4yBM+mIUIgKJOGYbzZKuyfQSrP0DA3f3ahf8zQwgopmUErizvb3F69
+ZKrOT5zbZCE+lIV33UiFrazhctdLFSTiMyiLjgwfBkQ9cW84qJQXcbFbvJBe/Ez0
+Xsqe/Ch8
+=kTLF
+-----END PGP SIGNATURE-----
