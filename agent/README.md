@@ -62,7 +62,7 @@ From a stopped agent, this command creates a resource and enrolls the WSL device
   --advertise http://desktop.your-tailnet.ts.net:11459 --listen 100.64.0.12:11459 --serve
 ```
 
-Open the printed URL on any device, enter the short code, sign in and approve the named device. The Mac app can also start enrollment on a running daemon. A router-only device can omit the llama and advertisement flags. Each machine keeps its own device credential. To manage an installed Linux service, see the [project guide](../README.md).
+Open the printed URL on any device, enter the short code, sign in and approve the named device. The Mac app can also start enrollment on a running daemon. A router-only device can omit the llama and advertisement flags. Each machine keeps its own device credential. To manage an installed Linux service, see the [Linux service guide](../docs/linux.md#run-the-service).
 
 On first enrollment, the CLI selects a sole advertised chat model automatically. With several models, pass repeated options such as `--model qwen-small --model qwen-large` or choose `--all-models` to save the current catalog. Future catalog additions require another selection. Explicit IDs support setup while the backend is offline. Rerunning enrollment for the same URL preserves the existing resource ID and its pool references. With no selection flags, it keeps the previous selection. A still-valid device credential is reused. Supply `--api-key-env NAME` during enrollment and set the same variable in the running service environment for a protected backend.
 
@@ -86,7 +86,7 @@ Model routing ignores differences in ASCII capitalization across backends. Each 
 - Shared endpoints and metered providers accept text chat, client-defined function tools, tool choices, and assistant/tool history. The caller executes functions and returns their results. OpenRouter endpoint selection checks the requested tool capabilities and pricing. Shared requests support streaming, sampling, stop sequences and output length. Media, provider-hosted tools, custom provider options and arbitrary backend extensions are rejected on shared resources. Direct local llama.cpp routing forwards additional options supported by that server. The public compatibility surface is Chat Completions and model discovery.
 - The router refreshes resource inventory and signed access grants in the background. Each serving relay verifies the grant locally. A valid grant can authorize new requests during a control-plane outage until its expiry (at most five minutes). A new process needs a fresh snapshot. Mixed-version installations with older agents or Workers use online validation.
 
-To verify a specific route, run `relaypool check RESOURCE_ID` using an ID from `relaypool status`. In scripts a failed connection check exits nonzero. `relaypool private-only on` limits inference to local loopback and verified tailnet llama.cpp endpoints. `relaypool private-only off` restores ordinary routing. Each command targets your running daemon. [Tailscale setup and runtime behavior](../README.md#tailscale-and-private-inference)
+To verify a specific route, run `relaypool check RESOURCE_ID` using an ID from `relaypool status`. In scripts a failed connection check exits nonzero. `relaypool private-only on` limits inference to local loopback and verified tailnet llama.cpp endpoints. `relaypool private-only off` restores ordinary routing. Each command targets your running daemon. [Tailscale setup and runtime behavior](../docs/teams.md#tailscale-and-private-inference)
 
 ## OpenRouter limits
 

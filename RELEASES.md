@@ -57,3 +57,17 @@ The public WSL command downloads its installer from `relaypool.jxh.io`. Updating
 After a tagged GitHub release succeeds, the APT workflow verifies both published Linux archives, packages the router at `/usr/bin/relaypool` with a systemd user unit, and attaches the two versioned Debian packages to the release. It then signs and pushes the stable repository metadata to the `apt-index` branch. The Cloudflare Worker serves the entry point at `https://relaypool.jxh.io/apt`. APT authenticates downloads with the repository-specific public key embedded in `relaypool.sources`. The signing fingerprint is `5A27 131C A5BE 2F27 4991 AFCD 60BF C59A 7165 8707`.
 
 For a retry or an existing release, run the **Publish APT repository** workflow on `main`. It selects the latest published stable release and verifies any existing packages before advertising them. The dedicated secret `APT_ARCHIVE_KEY` lives in the main-only `apt-publish` environment. [APT workflow](.github/workflows/apt.yml)
+
+## Build and test
+
+| Component | From the source directory |
+| --- | --- |
+| macOS app | `./mac/build-app.sh ./dist` on a Mac with Swift and Go |
+| Native CLI | `cd agent && go build -o relaypool .` |
+| Both Linux bundles | `./scripts/package-linux.sh ./dist` |
+| Router tests | `cd agent && go test -race ./...` |
+| Cloud tests | `cd cloud && npm ci && npm test` |
+| Mac tests | `cd mac && swift test` |
+| Two-device smoke test | Install the locked cloud dependencies, then run `node scripts/smoke.mjs` from this directory |
+
+The smoke test starts local Go routers and a local Worker with D1. It uses temporary device identities, a simulated identity provider, and test model servers. It covers enrollment, team isolation, concurrent routing, streaming, analytics, offline resources, and failover. See the [Mac build guide](mac/README.md#build-locally) for signing a local app.

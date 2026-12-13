@@ -4,7 +4,7 @@ Open RelayPool.app on macOS 14 or newer. The three-node icon in the menu bar ope
 
 ## Connect resources
 
-1. Open **Team**, enter your deployed Worker URL, and choose **Start device enrollment**. Open the approval page, verify the displayed code, and sign in with the identity provider configured for that deployment.
+1. For team access, open **Team**, enter `https://relaypool.jxh.io` or your own Worker URL, and choose **Start device enrollment**. Open the approval page, verify the displayed code, and sign in with the identity provider configured for that deployment.
 2. Choose **Add resource** at the top of **Overview**, **Team**, or **This device**. Enter the name and URL of your llama.cpp server. RelayPool queries its model catalog and selects a sole chat model automatically. For a multi-model server, tick the models to expose or use **Select all**. Search narrows the list and **Select matches** adds every matching ID within the 256-model limit. Enter any missing ID with **Add model**. Uncheck an ID to remove it. The star selects the default. Refreshing the catalog keeps your selections, including IDs on a sleeping device. On a protected endpoint, enter its key settings and click **Find models**. Starting your Metal-enabled llama.cpp server loads the model onto the M4 GPU.
 3. To contribute, open **Sharing settings**, turn on team contribution, bind to your Tailscale IP and port (for example `100.64.0.10:11459`), and enter the corresponding base address (`http://100.64.0.10:11459`). With contribution disabled, this Mac can still consume team resources and route to its own local backends.
 4. Set the resource’s **Simultaneous request limit** to match the number of parallel slots on the inference server. Start with one slot per llama.cpp server and raise it when your model fits and the backend supports it. All models selected on a resource share its slots, request-rate limit, credential and spending ceiling. The defaults are one slot for llama.cpp and four for OpenRouter. The resource list shows occupied slots and distinguishes a busy backend from an offline device.
@@ -13,13 +13,15 @@ Open RelayPool.app on macOS 14 or newer. The three-node icon in the menu bar ope
 
 When you add a resource on this Mac, its router connects to the backend. If you share that resource, teammates reach it through this Mac, including when the backend is a Tailscale server or OpenRouter. To keep a desktop’s llama.cpp available while your Mac sleeps, configure and share it from the desktop’s RelayPool service. Each resource in Overview shows the device that routes its requests.
 
-**Check connection** on a resource tests the path from this Mac. For a Tailscale endpoint the result identifies the path when available. Enable **Private inference** on **This device** to restrict new inference to loopback or verified Tailscale llama.cpp routes. Team grants renew in the background and expire within five minutes. [Private inference and WSL setup](../README.md#tailscale-and-private-inference)
+**Check connection** on a resource tests the path from this Mac. For a Tailscale endpoint the result identifies the path when available. Enable **Private inference** on **This device** to restrict new inference to loopback or verified Tailscale llama.cpp routes. Team grants renew in the background and expire within five minutes. [Private inference and WSL setup](../docs/teams.md#tailscale-and-private-inference)
 
 ## Analyze inference traffic
 
 Choose **Analytics** from the sidebar or tray. **This device** can report requests routed by this Mac or requests it served for teammates. **Team** retrieves the enrolled team’s report from the control plane. Enable **Team → Share request metrics with team** on each participating device. Sharing starts with new requests and is independent of contributing inference. Reports include model, pool, resource names, outcomes, timings and reported usage. Prompts and completions stay out of analytics. Choose 1 hour, 24 hours, 7 days, or 30 days and filter by pool, model, and resource. Reports refresh while this page is open. The export button writes a JSON report with the active filters.
 
 Request volume, successes, failures, cancellations, fallbacks, and busy skips describe routing outcomes. Latency and time to first token have separate median and 95th-percentile measurements. Observed streaming generation speed measures output tokens per second after the first token. Token and cost totals are shown with their sample counts because some endpoints omit usage data. Select a resource, model, or pool breakdown, then open a recent request to inspect its attempts, HTTP status, timings, and routing reasons. **Issues only** also includes successful requests that took multiple attempts.
+
+<img src="analytics-preview.png" width="395" alt="Local analytics with example latency, token, and routing data">
 
 ## Power controls
 
