@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -156,5 +157,90 @@ func TestReportPercentilesAndSamples(t *testing.T) {
 	empty := store.report(analyticsFilter{hours: 1, role: "contributor"}, now)
 	if empty.Summary.P95 != nil || empty.Summary.Throughput != nil || empty.Summary.Requests != 0 {
 		t.Fatal("empty data should have unknown percentiles and throughput")
+	}
+}
+
+type cancelAfterBody struct {
+	io.Reader
+	cancel context.CancelFunc
+	tail   error
+}
+
+func (b cancelAfterBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		b.cancel()
+		return n, b.tail
+	}
+	return n, err
+}
+
+type failTerminalFlush struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+}
+
+func (w failTerminalFlush) FlushError() error {
+	if strings.HasSuffix(w.Body.String(), "\r\n\r\n") {
+		w.cancel()
+		return io.ErrClosedPipe
+	}
+	return nil
+}
+
+func TestCompletionDuringDisconnect(t *testing.T) {
+	const done = "data: [DONE]\r\n\r\n"
+	const usage = "data: {\"usage\":{\"completion_tokens\":7}}\n\n"
+	const tool = "data: {\"choices\":[{\"finish_reason\":\"tool_calls\"}]}\n\n"
+	for _, tc := range []struct {
+		name, wire, status, reason, work string
+	}{
+		{"done", usage + done, "success", "completed", "completed"},
+		{"stop", "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n", "success", "completed", "completed"},
+		{"tool", tool, "success", "completed", "completed"},
+		{"clean JSON", "{\"choices\":[]}", "success", "completed", "completed"},
+		{"usage alone", usage, "cancelled", "cancelled", "cancelled"},
+		{"partial", "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n", "cancelled", "cancelled", "cancelled"},
+		{"unfinished event", "data: [DONE]\n", "cancelled", "cancelled", "cancelled"},
+		{"first of two", tool, "cancelled", "cancelled", "cancelled"},
+		{"failed flush", done, "cancelled", "cancelled", "cancelled"},
+		{"stream error", "data: {\"error\":{\"code\":500}}\n\n" + done, "error", "upstream", "failed"},
+		{"finish error", "data: {\"choices\":[{\"finish_reason\":\"error\"}]}\n\n" + done, "error", "upstream", "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := testAgent(t)
+			setPool(a, "ordered")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			a.client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+				ct, tail := "text/event-stream", context.Canceled
+				if tc.name == "clean JSON" {
+					ct, tail = "application/json", io.EOF
+				}
+				// Deliver the final event in separate reads, then disconnect
+				// before the provider's transport closes.
+				mid := len(tc.wire) - 1
+				source := io.MultiReader(strings.NewReader(tc.wire[:mid]), strings.NewReader(tc.wire[mid:]))
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {ct}}, Body: io.NopCloser(cancelAfterBody{source, cancel, tail})}, nil
+			})
+			body := chat
+			if tc.name == "first of two" {
+				body = strings.TrimSuffix(body, "}") + ",\"n\":2}"
+			}
+			req := httptest.NewRequest("POST", "http://127.0.0.1/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
+			req.Header.Set("Content-Type", "application/json")
+			var w http.ResponseWriter = httptest.NewRecorder()
+			if tc.name == "failed flush" {
+				w = failTerminalFlush{httptest.NewRecorder(), cancel}
+			}
+			a.localHTTP(w, req)
+			if len(a.metrics.rows) != 1 || len(a.history) != 1 {
+				t.Fatal("missing request history")
+			}
+			event := a.metrics.rows[0].Event
+			if event.Status != tc.status || len(event.Attempts) != 1 || event.Attempts[0].Reason != tc.reason || a.history[0].Status != tc.work {
+				t.Fatalf("event=%+v work=%s", event, a.history[0].Status)
+			}
+		})
 	}
 }

@@ -206,11 +206,11 @@ func identityTag(id Identity) string {
 }
 
 type requestTrace struct {
-	agent                                       *Agent
-	event                                       metricEvent
-	team, identity                              string
-	start, attemptStart                         time.Time
-	active, streamError, cancelled, interrupted bool
+	agent                          *Agent
+	event                          metricEvent
+	team, identity                 string
+	start, attemptStart            time.Time
+	active, streamError, delivered bool
 }
 
 func (a *Agent) beginTrace(pool, direct string) *requestTrace {
@@ -275,19 +275,33 @@ func (t *requestTrace) skip(peer Peer, reason string) {
 	t.endAttempt(429, reason)
 }
 func (t *requestTrace) response(status int) { t.event.HTTP = status }
-func (t *requestTrace) complete(status int, copyErr, ctxErr error) {
+
+func (t *requestTrace) cancel(status int) string {
+	t.response(status)
+	t.event.Status = "cancelled"
+	t.endAttempt(status, "cancelled")
+	return "cancelled"
+}
+
+// Classify the attempt, metrics and live workload together. A client may close
+// immediately after the last event, before the upstream HTTP body reaches EOF.
+func (t *requestTrace) complete(status int, copyErr, ctxErr error) string {
 	t.response(status)
 	switch {
-	case ctxErr != nil:
-		t.cancelled = true
-		t.endAttempt(status, "cancelled")
-	case copyErr != nil:
-		t.interrupted = true
-		t.endAttempt(status, "interrupted")
 	case t.streamError || status < 200 || status >= 300:
+		t.event.Status = "error"
 		t.endAttempt(status, "upstream")
-	default:
+		return "failed"
+	case copyErr == nil || t.delivered:
+		t.event.Status = "success"
 		t.endAttempt(status, "completed")
+		return "completed"
+	case ctxErr != nil:
+		return t.cancel(status)
+	default:
+		t.event.Status = "error"
+		t.endAttempt(status, "interrupted")
+		return "failed"
 	}
 }
 
@@ -307,34 +321,28 @@ func (t *requestTrace) finish() {
 		return
 	}
 	t.event.Duration = time.Since(t.start).Milliseconds()
-	switch {
-	case t.cancelled || t.event.HTTP == 0:
-		t.event.Status = "cancelled"
+	if t.event.Status == "" {
 		if t.event.HTTP == 0 {
-			t.event.HTTP = 499
+			t.cancel(499)
+		} else {
+			t.complete(t.event.HTTP, nil, nil)
 		}
-		t.endAttempt(t.event.HTTP, "cancelled")
-	case t.interrupted || t.streamError || t.event.HTTP < 200 || t.event.HTTP >= 300:
-		t.event.Status = "error"
-		t.endAttempt(t.event.HTTP, "upstream")
-	default:
-		t.event.Status = "success"
-		t.endAttempt(t.event.HTTP, "completed")
 	}
 	if err := t.agent.metrics.append(ledgerEntry{Team: t.team, Identity: t.identity, Event: t.event}); err != nil {
 		log.Printf("could not persist request metrics: %v", err)
 	}
 }
 
-// Observe only usage, error presence and first generated delta. Response text never enters the ledger.
+// Observe only usage, completion, error presence and first generated delta. Response text never enters the ledger.
 type usageReader struct {
 	io.ReadCloser
-	trace           *requestTrace
-	stream, discard bool
-	buf             []byte
+	trace                             *requestTrace
+	stream, discard                   bool
+	multiChoice, pendingEnd, terminal bool
+	buf                               []byte
 }
 
-func (t *requestTrace) observe(body io.ReadCloser, ct string) io.ReadCloser {
+func (t *requestTrace) observe(body io.ReadCloser, ct string) *usageReader {
 	return &usageReader{ReadCloser: body, trace: t, stream: strings.HasPrefix(ct, "text/event-stream")}
 }
 func (s *usageReader) Read(p []byte) (int, error) {
@@ -384,8 +392,20 @@ func (s *usageReader) feedLines(data []byte) {
 	}
 }
 func (s *usageReader) line(b []byte) {
+	// SSE dispatches an event only on the terminating blank line.
+	if len(bytes.TrimSuffix(b, []byte("\r"))) == 0 {
+		if s.pendingEnd {
+			s.terminal = true
+		}
+		return
+	}
 	if bytes.HasPrefix(b, []byte("data:")) {
-		s.sample(bytes.TrimSpace(b[5:]))
+		data := bytes.TrimSpace(b[5:])
+		if bytes.Equal(data, []byte("[DONE]")) {
+			s.pendingEnd = true
+			return
+		}
+		s.sample(data)
 	}
 }
 func (s *usageReader) sample(b []byte) {
@@ -397,7 +417,8 @@ func (s *usageReader) sample(b []byte) {
 			Cost   *float64 `json:"cost"`
 		} `json:"usage"`
 		Choices []struct {
-			Delta struct {
+			Finish string `json:"finish_reason"`
+			Delta  struct {
 				Content   string            `json:"content"`
 				Reasoning string            `json:"reasoning"`
 				Tools     []json.RawMessage `json:"tool_calls"`
@@ -409,6 +430,17 @@ func (s *usageReader) sample(b []byte) {
 	}
 	if len(v.Error) > 0 && string(v.Error) != "null" {
 		s.trace.streamError = true
+	}
+	for _, choice := range v.Choices {
+		switch choice.Finish {
+		case "error":
+			s.trace.streamError = true
+		case "stop", "length", "tool_calls", "function_call", "content_filter":
+			// For n>1 a single finished choice does not end the stream.
+			if s.stream && !s.multiChoice && len(v.Choices) == 1 {
+				s.pendingEnd = true
+			}
+		}
 	}
 	if s.stream && s.trace.event.TTFT == nil {
 		for _, c := range v.Choices {

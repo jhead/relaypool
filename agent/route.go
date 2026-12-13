@@ -285,9 +285,8 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 	skipped := map[string]bool{}
 	for {
 		release()
-		if e := ctx.Err(); e != nil {
-			result = "cancelled"
-			trace.complete(499, nil, e)
+		if ctx.Err() != nil {
+			result = trace.cancel(499)
 			return
 		}
 		a.mu.Lock()
@@ -377,9 +376,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		resp, retry, st, e := a.attempt(ctx, body, c, strict)
 		if e != nil {
 			if ctx.Err() != nil {
-				result = "cancelled"
-				trace.endAttempt(499, "cancelled")
-				trace.complete(499, e, ctx.Err())
+				result = trace.cancel(499)
 				return
 			}
 			trace.endAttempt(st, attemptReason(st))
@@ -411,7 +408,8 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		}
 		ct := resp.Header.Get("Content-Type")
 		trace.response(resp.StatusCode)
-		resp.Body = trace.observe(resp.Body, ct)
+		observed := trace.observe(resp.Body, ct)
+		observed.multiChoice = body["n"] != nil && string(body["n"]) != "1"
 		if strings.HasPrefix(ct, "text/event-stream") {
 			w.Header().Set("Content-Type", "text/event-stream")
 		} else {
@@ -422,14 +420,9 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		w.WriteHeader(resp.StatusCode)
 		controller := http.NewResponseController(w)
 		controller.Flush()
-		copied := copyStream(w, controller, resp.Body)
-		trace.complete(resp.StatusCode, copied, ctx.Err())
+		copied := copyStream(w, controller, observed)
+		result = trace.complete(resp.StatusCode, copied, ctx.Err())
 		resp.Body.Close()
-		if copied == nil && !trace.streamError && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			result = "completed"
-		} else if ctx.Err() != nil {
-			result = "cancelled"
-		}
 		return
 	}
 	if code == 429 && capacityLimited {
@@ -456,17 +449,24 @@ func attemptReason(status int) string {
 		return "upstream"
 	}
 }
-func copyStream(w http.ResponseWriter, c *http.ResponseController, src io.Reader) error {
+func copyStream(w http.ResponseWriter, c *http.ResponseController, src *usageReader) error {
 	buf := make([]byte, 32*1024)
 	for {
 		n, e := src.Read(buf)
 		if n > 0 {
 			c.SetWriteDeadline(time.Now().Add(30 * time.Second))
-			if _, err := w.Write(buf[:n]); err != nil {
+			if written, err := w.Write(buf[:n]); err != nil {
 				return err
+			} else if written != n {
+				return io.ErrShortWrite
 			}
-			if err := c.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-				return err
+			if err := c.Flush(); err != nil {
+				if !errors.Is(err, http.ErrNotSupported) {
+					return err
+				}
+			} else if src.terminal {
+				// Only count terminal events successfully flushed to the client.
+				src.trace.delivered = true
 			}
 			c.SetWriteDeadline(time.Time{})
 		}
