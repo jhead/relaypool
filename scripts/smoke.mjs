@@ -141,14 +141,7 @@ async function main() {
     const sql = (await readFile(path.join(migrations,file),"utf8")).replace(/^\s*--.*$/gm,"");
     for (const statement of sql.split(";").filter(s => s.trim())) await db.prepare(statement).run();
   }
-  async function register(label, subject) {
-    const launch = await send(origin+"/v1/enroll/start",{name:label});
-    assert.equal(launch.status,200);
-    const enrollment = await launch.json();
-    const pending = await send(origin+"/v1/enroll/poll",{device_code:enrollment.device_code});
-    assert.equal(pending.status,202);
-    const approval = await fetch(origin+"/activate", {method:"POST",headers:{Origin:origin},
-      body:new URLSearchParams({code:enrollment.user_code}),redirect:"manual"});
+  async function completeLogin(approval, subject) {
     assert.equal(approval.status,303,await approval.text());
     const login = new URL(approval.headers.get("location"));
     assert.equal(login.origin+"/",issuer);
@@ -158,7 +151,17 @@ async function main() {
     const callback = new URL(login.searchParams.get("redirect_uri"));
     callback.search = new URLSearchParams({code,state:login.searchParams.get("state")});
     const cookie = approval.headers.get("set-cookie").split(";")[0];
-    const completed = await fetch(callback,{headers:{Cookie:cookie}});
+    return fetch(callback,{headers:{Cookie:cookie},redirect:"manual"});
+  }
+  async function register(label, subject) {
+    const launch = await send(origin+"/v1/enroll/start",{name:label});
+    assert.equal(launch.status,200);
+    const enrollment = await launch.json();
+    const pending = await send(origin+"/v1/enroll/poll",{device_code:enrollment.device_code});
+    assert.equal(pending.status,202);
+    const approval = await fetch(origin+"/activate", {method:"POST",headers:{Origin:origin},
+      body:new URLSearchParams({code:enrollment.user_code}),redirect:"manual"});
+    const completed = await completeLogin(approval, subject);
     assert.equal(completed.status,200,await completed.text());
     const poll = await send(origin+"/v1/enroll/poll",{device_code:enrollment.device_code});
     assert.equal(poll.status,200);
@@ -265,6 +268,17 @@ async function main() {
   assert.equal(hosted.sync.enabled,true);
   assert.ok(hosted.summary.throughput_samples>=2);
   assert.ok(hosted.recent.every(e=>e.role==="client"));
+  const webLogin = await completeLogin(await fetch(origin+"/dashboard/login",{redirect:"manual"}), "lab");
+  assert.equal(webLogin.status,303);
+  const headers = {Cookie:webLogin.headers.get("set-cookie").split(";")[0]};
+  const dashboard = await fetch(origin+"/dashboard",{headers,redirect:"manual"});
+  assert.equal(dashboard.status,200);
+  assert.match(await dashboard.text(),/Team analytics/);
+  const webReport = await fetch(origin+"/dashboard/report?hours=1&pool=desktop-only",{headers});
+  assert.equal(webReport.status,200);
+  const webData = await webReport.json();
+  assert.equal(webData.summary.requests,hosted.summary.requests);
+  assert.ok(webData.recent.every(event=>event.device_name && event.device_id));
   const unrelated=await fetch(origin+"/v1/analytics?hours=1",{headers:auth(excluded)});
   assert.equal((await unrelated.json()).summary.requests,0);
   const inv = await snapshot(origin,client.token);
@@ -330,7 +344,7 @@ async function main() {
   const offGrid=await send(newcomer.base+"/v1/chat/completions",{...request,model:"after-hours"});
   assert.equal(offGrid.status,200,await offGrid.clone().text());
   assert.equal((await offGrid.json()).choices[0].message.content,"after-hours");
-  console.log("PASS  OIDC device approval and polling, private discovery, peer routing, SSE, multi-client slot spillover, local and team analytics, invite and access revocation, pause/resume, offline inventory, failover, and team inference while the Worker is stopped");
+  console.log("PASS  OIDC device approval and polling, private discovery, peer routing, SSE, multi-client slot spillover, local and team analytics, web dashboard, invite and access revocation, pause/resume, offline inventory, failover, and team inference while the Worker is stopped");
 }
 try { await main(); } finally {
   releaseStreams();

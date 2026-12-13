@@ -1,3 +1,4 @@
+import { DASHBOARD_MEMBERSHIP } from "./dashboard-auth.js";
 import { db, json, readJSON, requireValue } from "./common.js";
 
 const DAY_MS = 86400000;
@@ -95,13 +96,58 @@ function groupsQuery(dimension) {
     GROUP BY name ORDER BY requests DESC,name LIMIT 100`;
 }
 
-export async function analytics(request, env, device) {
+export function analytics(request, env, device) {
+  return report(request, env, MEMBERSHIP, device.id, false);
+}
+
+export function dashboardReport(request, env, hash) {
+  return report(request, env, DASHBOARD_MEMBERSHIP, hash, true);
+}
+
+const PAGE_SIZE = 25;
+
+function dashboardFilters(params, conditions, bindings) {
+  const device = params.get("device");
+  if (device) {
+    conditions.push("device_id=?");
+    bindings.push(label(device));
+  }
+  const status = params.get("status");
+  if (status) {
+    requireValue(STATUSES.has(status), 400, "Invalid status");
+    conditions.push("status=?");
+    bindings.push(status);
+  }
+  const search = params.get("q")?.trim();
+  if (search) {
+    conditions.push("instr(lower(id || char(10) || model || char(10) || pool || char(10) || resource), lower(?)) > 0");
+    bindings.push(label(search));
+  }
+}
+
+function logPage(params, where, bindings, order) {
+  const values = [...bindings];
+  if (params.has("before")) {
+    const [ms, device, id, ...extra] = params.get("before").split(".");
+    requireValue(/^\d{13}$/.test(ms) && [device,id].every(v => v && /^[A-Za-z0-9_-]{1,96}$/.test(v)) && !extra.length, 400, "Invalid request cursor");
+    where += " AND (started_ms < ? OR (started_ms = ? AND (device_id,id) > (?,?)))";
+    values.push(Number(ms), Number(ms), device, id);
+  }
+  return [`SELECT device_id,id,started_ms,pool,model,resource,status,http_status,duration_ms,ttft_ms,input_tokens,output_tokens,cost_usd,attempts
+    ${where}${order} LIMIT ${PAGE_SIZE+1}`, ...values];
+}
+
+async function report(request, env, membership, key, web) {
   const params = new URL(request.url).searchParams;
   const hours = Number(params.get("hours") ?? 24);
   requireValue(Number.isInteger(hours) && hours >= 1 && hours <= 720, 400, "hours must be an integer from 1 to 720");
-  const end = Date.now(), start = end - hours * 3600000, step = hours * 150000;
-  const conditions = ["team_id=(" + MEMBERSHIP + ")", "started_ms BETWEEN ? AND ?"];
-  const bindings = [device.id, start, end];
+  const current = Date.now();
+  const end = web && params.has("end") ? Number(params.get("end")) : current;
+  requireValue(Number.isSafeInteger(end) && end <= current + 5000 && end >= current - RETENTION_MS, 400, "Invalid report time");
+  const start = end - hours * 3600000, step = hours * 150000;
+  const conditions = ["team_id=(" + membership + ")", "started_ms BETWEEN ? AND ?"];
+  const bindings = [key, Math.max(start, current - RETENTION_MS), end];
+  if (web) dashboardFilters(params, conditions, bindings);
   for (const dimension of DIMENSIONS) {
     const filter = params.get(dimension);
     if (!filter) continue;
@@ -112,24 +158,47 @@ export async function analytics(request, env, device) {
   const where = " FROM request_events WHERE " + conditions.join(" AND ");
   const order = " ORDER BY started_ms DESC,device_id,id";
   // The sample query excludes attempt JSON, which can be large on a busy team.
-  const sample = "WITH sample AS (SELECT started_ms,pool,model,resource,status,duration_ms,ttft_ms,input_tokens,output_tokens,cost_usd,fallback,busy_skips"
+  const sample = "WITH sample AS (SELECT device_id,started_ms,pool,model,resource,status,duration_ms,ttft_ms,input_tokens,output_tokens,cost_usd,fallback,busy_skips"
     + where + order + " LIMIT " + MAX_ROWS + ")";
   // D1 can bind millisecond values as REAL. Group by an integer index and
   // include an event exactly at the report end in the final bucket.
-  const seriesQuery = " SELECT MIN(23,CAST((started_ms-?)/? AS INTEGER)) AS bucket,COUNT(*) AS requests,SUM(status='error') AS failed,"
+  const seriesQuery = " SELECT MIN(23,CAST((started_ms-?)/? AS INTEGER)) AS bucket,COUNT(*) AS requests,SUM(status='error') AS failed,SUM(status='cancelled') AS cancelled,"
     + "COALESCE(SUM(output_tokens),0) AS output_tokens FROM sample GROUP BY bucket";
-  const [membership, summary, histogram, byModel, byResource, byPool, recent, overflow] = await env.DB.batch([
-    db(env, MEMBERSHIP, device.id), db(env, sample + summaryQuery(), ...bindings),
+  const page = web ? logPage(params, where, bindings, order) : [
+    "SELECT id,started_ms,pool,model,resource,status,http_status,duration_ms,ttft_ms,input_tokens,output_tokens,cost_usd,attempts"
+      + where + order + " LIMIT 60", ...bindings
+  ];
+  const webQueries = web ? [
+    db(env, sample + groupsQuery("device_id"), ...bindings),
+    db(env, `SELECT d.id,d.name FROM devices d JOIN users u ON u.id=d.user_id WHERE u.team_id=(${membership})`, key)
+  ] : [];
+  const [member, summary, histogram, byModel, byResource, byPool, recent, overflow, devices, names] = await env.DB.batch([
+    db(env, web ? `SELECT name FROM teams WHERE id=(${membership})` : membership, key),
+    db(env, sample + summaryQuery(), ...bindings),
     db(env, sample + seriesQuery, ...bindings, start, step),
     ...DIMENSIONS.map(dimension => db(env, sample + groupsQuery(dimension), ...bindings)),
-    db(env, "SELECT id,started_ms,pool,model,resource,status,http_status,duration_ms,ttft_ms,input_tokens,output_tokens,cost_usd,attempts"
-      + where + order + " LIMIT 60", ...bindings),
-    db(env, "SELECT 1 AS more" + where + order + " LIMIT 1 OFFSET " + MAX_ROWS, ...bindings)
+    db(env, ...page),
+    db(env, "SELECT 1 AS more" + where + order + " LIMIT 1 OFFSET " + MAX_ROWS, ...bindings),
+    ...webQueries
   ]);
-  requireValue(membership.results.length, 401, "Device credentials revoked");
-  const series = Array.from({length: 24}, (_,i) => ({ start:new Date(start+i*step).toISOString(), requests:0, failed:0, output_tokens:0 }));
+  requireValue(member.results.length, 401, "Sign in again");
+  const extras = {};
+  if (web) {
+    const labels = new Map(names.results.map(d => [d.id,d.name]));
+    const nameFor = id => labels.get(id) ?? "Former device " + id.slice(0, 6);
+    extras.team = member.results[0].name;
+    extras.end = end;
+    extras.by_device = devices.results.map(({name, ...group}) => ({ ...group, id:name, name:nameFor(name) }));
+    if (recent.results.length > PAGE_SIZE) {
+      recent.results.pop();
+      const last = recent.results.at(-1);
+      extras.next = [last.started_ms, last.device_id, last.id].join(".");
+    }
+    for (const event of recent.results) event.device_name = nameFor(event.device_id);
+  }
+  const series = Array.from({length: 24}, (_,i) => ({ start:new Date(start+i*step).toISOString(), requests:0, failed:0, cancelled:0, output_tokens:0 }));
   for (const { bucket, ...metrics } of histogram.results) Object.assign(series[bucket], metrics);
-  return json({ scope:"team", hours, summary:summary.results[0], series, by_model:byModel.results, by_resource:byResource.results,
+  return json({ ...extras, scope:"team", hours, summary:summary.results[0], series, by_model:byModel.results, by_resource:byResource.results,
     by_pool:byPool.results, recent: recent.results.map(({started_ms, attempts, ...event}) => ({
       ...event, role:"client", started_at: new Date(started_ms).toISOString(), attempts:JSON.parse(attempts)
     })), truncated:overflow.results.length > 0 });

@@ -48,10 +48,8 @@ function setup() {
   return { env, req, post };
 }
 
-async function register(t, context, subject, options = {}) {
-  const { env, req, post } = context;
-  const start = await (await post("/v1/enroll/start", { name: "Laptop <&>" })).json();
-  assert.equal((await post("/v1/enroll/poll", { device_code: start.device_code })).status, 202);
+async function withProvider(t, context, subject, options, run) {
+  const { env } = context;
   if (!context.providerKeys) {
     const keys = await generateKeyPair("RS256", { extractable: true });
     const jwk = { ...await exportJWK(keys.publicKey), kid: crypto.randomUUID(), use: "sig", alg: "RS256" };
@@ -74,9 +72,21 @@ async function register(t, context, subject, options = {}) {
     return Response.json({ id_token: token });
   });
   try {
+    return await run(login => {
+      auth = new URL(login.headers.get("Location"));
+      return auth;
+    });
+  } finally { mock.mock.restore(); }
+}
+
+async function register(t, context, subject, options = {}) {
+  const { env, req, post } = context;
+  const start = await (await post("/v1/enroll/start", { name: "Laptop <&>" })).json();
+  assert.equal((await post("/v1/enroll/poll", { device_code: start.device_code })).status, 202);
+  return withProvider(t,context,subject,options,async setAuth => {
     const confirmation = await req("/activate?code=" + start.user_code);
     assert.equal(confirmation.headers.get("referrer-policy"), "strict-origin");
-    assert.ok(confirmation.headers.get("content-security-policy").includes("form-action 'self' " + new URL(issuer).origin));
+    assert.ok(confirmation.headers.get("content-security-policy").includes("form-action 'self' " + new URL(env.OIDC_ISSUER).origin));
     assert.match(await confirmation.text(), /Laptop &lt;&amp;&gt;/);
     assert.equal((await req("/activate", { method: "POST", body: "code=" + start.user_code })).status, 403);
     for (const origin of ["null", "https://unrelated.example"]) {
@@ -84,7 +94,7 @@ async function register(t, context, subject, options = {}) {
     }
     const login = await req("/activate", { method: "POST", headers: { Origin: env.PUBLIC_ORIGIN }, body: "code="+start.user_code });
     assert.equal(login.status, 303);
-    auth = new URL(login.headers.get("Location"));
+    const auth = setAuth(login);
     assert.equal(auth.searchParams.get("code_challenge_method"), "S256");
     const callback = "/auth/callback?state="+auth.searchParams.get("state")+"&code=test-authorization";
     const headers = { Cookie: login.headers.get("Set-Cookie").split(";")[0] };
@@ -98,7 +108,7 @@ async function register(t, context, subject, options = {}) {
     const device = await result.json();
     assert.deepEqual(await (await post("/v1/enroll/poll", { device_code: start.device_code })).json(), device);
     return { ...device, device_code: start.device_code };
-  } finally { mock.mock.restore(); }
+  });
 }
 
 const resource = id => ({ id, name: "MacBook Pro", kind: "llama.cpp", model: "local-model", base_url: "http://example.ts.net/peer/"+id+"/v1" });
@@ -446,4 +456,86 @@ test("private peer support requires a current contributor capability", async t =
   assert.equal((await send([], [capable])).status,200);
   assert.equal((await peer()).online,false);
   assert.equal((await peer()).private_peer,true);
+});
+
+test("dashboard OIDC sessions scope reports, attempts and cursors to the active team", async t => {
+  const context = setup(), { env, req, post } = context;
+  const alice = await register(t, context, "dashboard-owner");
+  const laptop = await register(t, context, "dashboard-owner");
+  const other = await register(t, context, "other-team");
+  const countDevices = () => env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM devices").get().n;
+  const getTeam = async token => (await (await req("/v1/snapshot", {token})).json()).team;
+  const team = await getTeam(alice.token);
+  const started = new Date(Date.now()-600000).toISOString();
+  async function upload(device, n, model) {
+    const events = Array.from({length:n}, (_,i) => ({
+      id:"req-"+i, started_at:started, role:"client", model, pool:"daily", resource:"WSL", status:i?"success":"error",
+      http_status:i?200:503, duration_ms:230, attempts:[{resource:"WSL",model,status:i?200:503,reason:i?"completed":"unavailable",duration_ms:200}]
+    }));
+    const response = await post("/v1/telemetry",{team_id:(await getTeam(device.token)).id,events},device.token);
+    assert.equal(response.status,200);
+  }
+  await upload(alice,24,"alpha");
+  await upload(laptop,10,"beta");
+  await upload(other,4,"other-team-secret");
+
+  assert.equal((await req("/dashboard")).status,303);
+  assert.equal((await req("/dashboard/report",{token:alice.token})).status,401);
+  const signIn = () => withProvider(t,context,"dashboard-owner",{},async setAuth => {
+    const login = await req("/dashboard/login");
+    const auth = setAuth(login);
+    assert.equal(auth.searchParams.get("redirect_uri"),env.PUBLIC_ORIGIN+"/auth/callback");
+    const url = "/auth/callback?state="+auth.searchParams.get("state")+"&code=dashboard";
+    const headers = {Cookie:login.headers.get("set-cookie").split(";")[0]};
+    assert.equal((await req(url)).status,400);
+    const response = await req(url,{headers});
+    assert.equal(response.status,303);
+    assert.equal(response.headers.get("location"),"/dashboard");
+    assert.equal((await req(url,{headers})).status,400);
+    const cookie = response.headers.get("set-cookie");
+    assert.match(cookie,/^__Host-rp_dashboard=.+Secure; HttpOnly; SameSite=Lax/);
+    return {Cookie:cookie.split(";")[0]};
+  });
+  const headers = await signIn();
+  assert.equal(countDevices(),3);
+  const page = await req("/dashboard",{headers});
+  assert.equal(page.status,200);
+  assert.match(page.headers.get("cache-control"),/no-store/);
+  assert.match(page.headers.get("content-security-policy"),/script-src 'nonce-/);
+  assert.equal((await req("/v1/snapshot",{headers})).status,401);
+
+  const report = async params => {
+    const response = await req("/dashboard/report?"+new URLSearchParams(params),{headers});
+    assert.equal(response.status,200);
+    const body = await response.json();
+    assert.ok(!JSON.stringify(body).includes("other-team-secret"));
+    return body;
+  };
+  const first = await report({team_id:(await getTeam(other.token)).id});
+  assert.equal(first.team,team.name);
+  assert.equal(first.summary.requests,34);
+  assert.equal(first.by_device.length,2);
+  assert.equal(first.recent.length,25);
+  assert.equal(first.recent[0].device_name,"Laptop <&>");
+  assert.equal(first.recent[0].attempts[0].reason,"unavailable");
+  const second = await report({before:first.next,end:first.end});
+  assert.equal(second.next,undefined);
+  assert.equal(new Set([...first.recent,...second.recent].map(e=>e.device_id+":"+e.id)).size,34);
+  assert.equal((await report({device:other.device_id})).summary.requests,0);
+  assert.equal((await report({device:laptop.device_id})).summary.requests,10);
+  assert.equal((await report({q:"BETA",status:"error"})).summary.requests,1);
+  assert.equal((await req("/dashboard/report?before=invalid",{headers})).status,400);
+  const logout = h => req("/dashboard/logout",{method:"POST",headers:h});
+  assert.equal((await logout(headers)).status,403);
+  const fresh = await signIn();
+  assert.equal((await logout({...headers,Origin:env.PUBLIC_ORIGIN})).status,303);
+  assert.equal((await req("/dashboard/report",{headers})).status,401);
+  const invite = await (await post("/v1/invites",{},other.token)).json();
+  assert.equal((await post("/v1/invites/join",invite,alice.token)).status,200);
+  assert.equal((await req("/dashboard/report",{headers:fresh})).status,401);
+  const expired = await signIn();
+  env.DB.sqlite.exec("UPDATE dashboard_sessions SET expires=0");
+  assert.equal((await req("/dashboard/report",{headers:expired})).status,401);
+  await worker.scheduled(null,env);
+  assert.equal(env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM dashboard_sessions").get().n,0);
 });

@@ -64,6 +64,12 @@ npx wrangler dev --port 8787
 - To revoke a lost device, use another enrolled device under the same account. Read its `GET /v1/snapshot` response, identify the lost device in `devices`, and send `DELETE /v1/devices/<id>` using the other device's bearer credential. The Worker deletes the lost device and its advertised resources. If all devices are lost, enroll a replacement first.
 - Region-local rate limiting on public enrollment endpoints allows 60 requests per route per minute per client IP. These limits protect the control plane. Inference rate and spending limits are enforced by the contributing agent and provider.
 
+## Web dashboard
+
+Open `/dashboard` on the Worker origin. Apply migration `0007_dashboard.sql` before deploying. Browser login uses the existing OIDC client and `/auth/callback` with its own one-time state, PKCE verifier, nonce and browser cookie. It creates no device credentials. The browser receives a 12-hour Secure, HttpOnly session cookie. D1 stores the token hash and membership version. Changing teams invalidates the session. Signing out ends this dashboard session and leaves device enrollment and the identity provider session intact.
+
+`GET /dashboard/report` requires a browser session. The server resolves team membership inside the reporting transaction. It accepts the analytics filters plus `device` (sending device ID), `status` and a literal search `q` over request ID, model, resource and pool. Send the returned `end` and `next` as `end` and `before` with the same filters to fetch the next 25 records. The log can page beyond the aggregate sample. The browser dashboard reads the same opt-in records as native team reports.
+
 ## HTTP contract
 
 All `/v1` routes except the two enrollment endpoints require a device Bearer token. JSON POST bodies use `Content-Type: application/json`. Errors have the shape `{"error":"message"}`.
@@ -73,7 +79,7 @@ All `/v1` routes except the two enrollment endpoints require a device Bearer tok
 | `POST /v1/enroll/start` | `{name}` | `device_code`, `user_code`, `verification_uri`, `verification_uri_complete`, `expires_in`, `interval` |
 | `GET /activate` | Optional `?code=…` | Code entry or device confirmation page |
 | `POST /activate` | Same-origin form containing `code` | Browser redirect to IdP |
-| `GET /auth/callback` | IdP authorization code, state and browser cookie | Browser approval result |
+| `GET /auth/callback` | IdP authorization code, state and browser cookie | Device approval or browser dashboard session |
 | `POST /v1/enroll/poll` | `{device_code}` | HTTP 202 pending, HTTP 200 with `{token,device_id}`, or HTTP 410 after expiry/revocation |
 | `POST /v1/telemetry` | `{team_id,events:[…]}` | Idempotent batch of 1–50 completed client request records. Returns `{ok,inserted}` |
 | `GET /v1/analytics` | Optional `hours`, `pool`, `model`, `resource` | Team summary, latency percentiles, 24 time buckets, breakdowns and recent route attempts |

@@ -1,7 +1,9 @@
 import { aptDownload } from "./apt.js";
 import { db, HttpError, json, now, requireValue } from "./common.js";
-import { analytics, ingest, RETENTION_MS } from "./telemetry.js";
-import { activate, beginLogin, callback, poll, start } from "./enrollment.js";
+import { dashboardSession, signOut } from "./dashboard-auth.js";
+import { dashboardPage } from "./dashboard.js";
+import { analytics, dashboardReport, ingest, RETENTION_MS } from "./telemetry.js";
+import { activate, authorize, beginLogin, callback, poll, start } from "./enrollment.js";
 import { access, authenticate, heartbeat, invite, join, revoke, snapshot } from "./teams.js";
 
 async function handle(request, env) {
@@ -13,10 +15,22 @@ async function handle(request, env) {
     return Response.redirect(download, 302);
   }
   const route = request.method + " " + path;
-  if (path.startsWith("/v1/enroll/") || path === "/activate" || path === "/auth/callback") {
+  if (route === "GET /" || route === "GET /dashboard/" || route === "GET /dashboard") {
+    if (await dashboardSession(request, env)) return dashboardPage();
+    return new Response(null, {status:303, headers:{Location:"/dashboard/login", "Cache-Control":"no-store"}});
+  }
+  if (route === "GET /dashboard/signed-out") return dashboardPage(true);
+  if (route === "POST /dashboard/logout") return signOut(request, env);
+  if (route === "GET /dashboard/report") {
+    const session = await dashboardSession(request, env);
+    requireValue(session, 401, "Sign in again");
+    return dashboardReport(request, env, session);
+  }
+  if (route === "GET /dashboard/login" || path.startsWith("/v1/enroll/") || path === "/activate" || path === "/auth/callback") {
     const { success } = await env.PUBLIC_LIMIT.limit({ key: path + ":" + (request.headers.get("CF-Connecting-IP") || "local") });
     requireValue(success, 429, "Too many requests. Try again in one minute");
     switch (route) {
+      case "GET /dashboard/login": return authorize(env);
       case "POST /v1/enroll/start": return start(request, env);
       case "POST /v1/enroll/poll": return poll(request, env);
       case "GET /activate": return activate(request, env);
@@ -53,7 +67,7 @@ export default {
   },
   async scheduled(_event, env) {
     await env.DB.batch([
-      ...["oidc_flows","enrollments","invites"].map(table => db(env, "DELETE FROM " + table + " WHERE expires<=?", now())),
+      ...["oidc_flows","dashboard_flows","dashboard_sessions","enrollments","invites"].map(table => db(env, "DELETE FROM " + table + " WHERE expires<=?", now())),
       db(env, "DELETE FROM request_events WHERE started_ms<?", Date.now() - RETENTION_MS)
     ]);
   }

@@ -1,5 +1,6 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { boundedString, db, digest, HttpError, json, now, random, readBody, readJSON, requireValue } from "./common.js";
+import { startDashboardSession } from "./dashboard-auth.js";
 
 const lifetime = 600;
 const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -45,7 +46,7 @@ function page(title, body, authorizationOrigin = "") {
   // Send only the origin on the confirmation page so its code stays out of Referer.
   const referrerPolicy = authorizationOrigin ? "strict-origin" : "no-referrer";
   return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · RelayPool</title>
-<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#102324;color:#e7f2ee;font:16px/1.5 system-ui,sans-serif;padding:24px}main{width:min(100%,440px);background:#193234;border:1px solid #335254;border-radius:20px;padding:36px}header{color:#94decb;font-size:14px;font-weight:650;letter-spacing:.04em}h1{font-size:30px;line-height:1.12;letter-spacing:-.04em;margin:26px 0 18px}p{color:#cbded8}input,button{font:inherit;border-radius:8px;padding:10px 14px}input{color:#f2faf7;background:#102324;border:1px solid #5c817a;width:100%;margin:6px 0 16px}button{border:0;background:#b2f2d7;color:#123329;font-weight:650;cursor:pointer}code{font-size:18px;letter-spacing:.12em;color:#bef3dc}strong{overflow-wrap:anywhere}</style><main><header>RelayPool</header><h1>${title}</h1>${body}</main></html>`,
+<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#102324;color:#e7f2ee;font:16px/1.5 system-ui,sans-serif;padding:24px}main{width:min(100%,440px);background:#193234;border:1px solid #335254;border-radius:20px;padding:36px}header{color:#94decb;font-size:14px;font-weight:650;letter-spacing:.04em}h1{font-size:30px;line-height:1.12;letter-spacing:-.04em;margin:26px 0 18px}p{color:#cbded8}input,button{font:inherit;border-radius:8px;padding:10px 14px}input{color:#f2faf7;background:#102324;border:1px solid #5c817a;width:100%;margin:6px 0 16px}button{border:0;background:#b2f2d7;color:#123329;font-weight:650;cursor:pointer}code{font-size:18px;letter-spacing:.12em;color:#bef3dc}strong{overflow-wrap:anywhere}a{color:#b2f2d7}</style><main><header>RelayPool</header><h1>${title}</h1>${body}</main></html>`,
     { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": referrerPolicy, "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' " + authorizationOrigin + "; base-uri 'none'; frame-ancestors 'none'" } });
 }
@@ -85,25 +86,39 @@ export async function beginLogin(request, env) {
   requireValue(request.headers.get("Origin") === env.PUBLIC_ORIGIN, 403, "Return to the device approval page, reload it, and choose Sign in and approve again.");
   const form = new URLSearchParams(await readBody(request, 1024));
   const row = await pendingEnrollment(env, cleanCode(form.get("code")));
+  return authorize(env, row.secret_hash);
+}
+
+export async function authorize(env, enrollment = null) {
   const meta = await provider(env);
-  const state = random(), session = random(), nonce = random(), verifier = random();
-  await db(env, "INSERT INTO oidc_flows(state_hash,session_hash,enrollment,nonce,verifier,expires) VALUES(?,?,?,?,?,?)",
-    await digest(state), await digest(session), row.secret_hash, nonce, verifier, now() + lifetime).run();
+  const state = (enrollment ? "" : "web.") + random(), session = random(), nonce = random(), verifier = random();
+  const keys = [await digest(state), await digest(session)];
+  if (enrollment) {
+    await db(env, "INSERT INTO oidc_flows(state_hash,session_hash,enrollment,nonce,verifier,expires) VALUES(?,?,?,?,?,?)",
+      ...keys, enrollment, nonce, verifier, now() + lifetime).run();
+  } else {
+    await db(env, "INSERT INTO dashboard_flows(state_hash,session_hash,nonce,verifier,expires) VALUES(?,?,?,?,?)",
+      ...keys, nonce, verifier, now() + lifetime).run();
+  }
   const url = new URL(meta.authorization_endpoint);
   for (const [key, value] of Object.entries({ response_type: "code", scope: "openid", client_id: env.OIDC_CLIENT_ID, redirect_uri: env.PUBLIC_ORIGIN + "/auth/callback", state, nonce, code_challenge: await digest(verifier), code_challenge_method: "S256" })) url.searchParams.set(key, value);
   return new Response(null, { status: 303, headers: {
     Location: url.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-    "Set-Cookie": "__Host-rp_session=" + session + "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600"
+    "Set-Cookie": (enrollment ? "__Host-rp_session=" : "__Host-rp_web_flow=") + session + "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600"
   } });
 }
 
 export async function callback(request, env) {
   const query = new URL(request.url).searchParams;
   const state = query.get("state"), code = query.get("code");
-  const session = /(?:^|;\s*)__Host-rp_session=([A-Za-z0-9_-]+)(?:;|$)/.exec(request.headers.get("Cookie") || "")?.[1];
-  requireValue(boundedString(state, 128) && boundedString(code, 4096) && boundedString(session, 128), 400, "Sign-in was cancelled or the browser session is missing");
-  const flow = await db(env, "DELETE FROM oidc_flows WHERE state_hash=? AND session_hash=? AND expires>? RETURNING *", await digest(state), await digest(session), now()).first();
-  requireValue(flow, 400, "Sign-in expired. Open the device approval page again");
+  const dashboard = state?.startsWith("web.");
+  const cookie = dashboard ? /(?:^|;\s*)__Host-rp_web_flow=([A-Za-z0-9_-]{43})(?:;|$)/
+    : /(?:^|;\s*)__Host-rp_session=([A-Za-z0-9_-]{43})(?:;|$)/;
+  const session = cookie.exec(request.headers.get("Cookie") || "")?.[1];
+  requireValue(boundedString(state, 128) && boundedString(code, 4096) && session, 400, "Sign-in was cancelled or the browser session is missing");
+  const table = dashboard ? "dashboard_flows" : "oidc_flows";
+  const flow = await db(env, `DELETE FROM ${table} WHERE state_hash=? AND session_hash=? AND expires>? RETURNING *`, await digest(state), await digest(session), now()).first();
+  requireValue(flow, 400, "Sign-in expired. Start sign-in again");
   const meta = await provider(env);
   const response = await fetch(meta.token_endpoint, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: env.PUBLIC_ORIGIN + "/auth/callback", client_id: env.OIDC_CLIENT_ID, client_secret: env.OIDC_CLIENT_SECRET, code_verifier: flow.verifier }) });
@@ -119,13 +134,15 @@ export async function callback(request, env) {
 
   const userId = await digest(JSON.stringify([env.OIDC_ISSUER, subject]));
   const teamId = "personal_" + userId;
-  const results = await env.DB.batch([
+  const statements = [
     db(env, "INSERT OR IGNORE INTO teams(id,name) VALUES(?,?)", teamId, "Team " + userId.slice(0,6)),
-    db(env, "INSERT OR IGNORE INTO users(id,team_id) VALUES(?,?)", userId, teamId),
-    db(env, "UPDATE enrollments SET approved_user=? WHERE secret_hash=? AND approved_user IS NULL AND expires>?", userId, flow.enrollment, now())
-  ]);
+    db(env, "INSERT OR IGNORE INTO users(id,team_id) VALUES(?,?)", userId, teamId)
+  ];
+  if (!dashboard) statements.push(db(env, "UPDATE enrollments SET approved_user=? WHERE secret_hash=? AND approved_user IS NULL AND expires>?", userId, flow.enrollment, now()));
+  const results = await env.DB.batch(statements);
+  if (dashboard) return startDashboardSession(env, userId);
   requireValue(results[2].meta.changes === 1, 410, "Device code expired or already approved");
-  const done = page("Device approved", "<p>Return to your device to finish enrollment. You can close this window.</p>");
+  const done = page("Device approved", '<p>Return to your device to finish enrollment. You can close this window.</p><a href="/dashboard">Open team dashboard</a>');
   done.headers.append("Set-Cookie", "__Host-rp_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
   return done;
 }

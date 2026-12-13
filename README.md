@@ -121,13 +121,17 @@ For OpenRouter, add a resource on a machine that will be available when needed. 
 
 ## Analytics
 
+[Open the team dashboard](https://relaypool.jxh.io/dashboard) in a browser and sign in with the same account you used to enroll your devices. Choose 1 hour, 24 hours, 7 days or 30 days. Filter by sending device, model, resource, pool or outcome. Search by request ID or routing labels and open a row to see each attempt. The latest page refreshes about every 30 seconds.
+
+The dashboard counts each shared client request once, even when another device served it. Devices can go offline without losing previously uploaded history. Summaries cover the newest 10,000 matches. You can page through all matching logs in the 30-day window.
+
 Open **Analytics** in the Mac dashboard for request volume, failures, fallback and capacity skips, token usage, reported cost, p50/p95 latency, streaming time to first token, and observed output tokens per second. Choose a time range or filter by pool, backend or model. Select a request to inspect the routing attempts and their durations. Export a filtered report as JSON.
 
 Local reports distinguish this device’s client requests from work it served for peers. **Share request metrics with team** enables metadata uploads for new client requests on that device. This setting defaults off and works independently of resource contribution. On WSL, add `--share-analytics` during enrollment to opt in. Reports contain model, resource and pool names. They exclude message text, generated content, keys and provider error bodies. Missing token/cost/timing values have explicit sample counts.
 
 ![Native Analytics view showing volume, latency, tokens and routing breakdown with example data](mac/analytics-preview.png)
 
-Local history retains up to 50,000 completed requests over 30 days. Team history is held in D1 for 30 days. Reports summarize up to 10,000 matching records and include the latest 60 traces. The app marks sampled reports when that aggregation limit is reached. Token and dollar amounts come from upstream usage fields. OpenRouter’s conservative budget reservations are tracked separately.
+Local history retains up to 50,000 completed requests over 30 days. Team history is held in D1 for 30 days. Native reports summarize up to 10,000 matching records and include the latest 60 traces. The app marks sampled reports when that aggregation limit is reached. Token and dollar amounts come from upstream usage fields. OpenRouter’s conservative budget reservations are tracked separately.
 
 ## Teams and privacy
 
