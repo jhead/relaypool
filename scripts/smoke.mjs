@@ -48,6 +48,10 @@ async function backend(name, models = [name]) {
     if (!models.includes(data.model)) { res.writeHead(400); return res.end("wrong model"); }
     if (data.stream) {
       res.setHeader("content-type", "text/event-stream");
+      if (data.reasoning_effort) {
+        res.write('data: ' + JSON.stringify({choices:[{delta:{reasoning_content:data.reasoning_effort}}]}) + '\n\n');
+        return res.end("data: [DONE]\n\n");
+      }
       res.write('data: ' + JSON.stringify({choices:[{delta:{content:data.model}}]}) + '\n\n');
       if (data.messages.some(m => m.content === "hold the stream")) await streamGate;
       await delay(20);
@@ -55,7 +59,7 @@ async function backend(name, models = [name]) {
       return res.end("data: [DONE]\n\n");
     }
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({choices:[{message:{role:"assistant",content:data.model}}],usage:{prompt_tokens:5,completion_tokens:4}}));
+    res.end(JSON.stringify({choices:[{message:{role:"assistant",content:data.model,reasoning_content:data.reasoning_effort}}],usage:{prompt_tokens:5,completion_tokens:4}}));
   });
   servers.push(server);
   return "http://127.0.0.1:" + await listen(server) + "/v1";
@@ -235,6 +239,14 @@ async function main() {
   const streamed = await infer({stream:true});
   assert.match(streamed,/desktop-model/);
   assert.match(streamed,/data: \[DONE\]/);
+  // Exercise both shared validators. The fixture reports what arrived at the backend.
+  for (const reasoning_effort of ["low","high"]) {
+    const wire = await infer({model:"qwen/secondary:chat",stream:true,reasoning_effort});
+    assert.ok(wire.includes(`"reasoning_content":"${reasoning_effort}"`));
+    assert.match(wire,/data: \[DONE\]/);
+  }
+  const job = JSON.parse(await infer({model:"qwen/secondary:chat",reasoning_effort:"high"}));
+  assert.equal(job.choices[0].message.reasoning_content,"high");
   // Two independent consumers hold both desktop slots. A third request can finish locally.
   const hold = {model:"desktop-only",stream:true,messages:[{role:"user",content:"hold the stream"}]};
   const live = await Promise.all([client,secondClient].map((c,i) => send(c.base+"/v1/chat/completions",{...hold,model:i===0?"desktop-only":"pool:desktop-only:qwen/secondary:chat"})));

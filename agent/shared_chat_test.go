@@ -8,6 +8,22 @@ import (
 	"time"
 )
 
+func TestSharedReasoningEffort(t *testing.T) {
+	messages := json.RawMessage(`[{"role":"user","content":"hi"}]`)
+	for _, value := range []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"} {
+		body := map[string]json.RawMessage{"messages": messages, "reasoning_effort": json.RawMessage(`"` + value + `"`)}
+		if err := validateSharedChat(body); err != nil {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	for _, value := range []string{`""`, `"HIGH"`, `"invalid"`, `true`, `1`, `["low"]`, `{"effort":"high"}`} {
+		body := map[string]json.RawMessage{"messages": messages, "reasoning_effort": json.RawMessage(value)}
+		if err := validateSharedChat(body); err == nil {
+			t.Errorf("accepted invalid effort %s", value)
+		}
+	}
+}
+
 func TestOpenRouterFunctionConversation(t *testing.T) {
 	const model = "deepseek/deepseek-v4.1-flash-1017"
 	const declarations = `[{"type":"function","function":{"name":"lookup","description":"Look up a label","parameters":{"type":"object","properties":{"label":{"type":"string"}},"required":["label"]},"strict":true}}]`
@@ -66,6 +82,8 @@ func TestSharedChatRejectsHostedToolsAndMedia(t *testing.T) {
 		`{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"properties":{"x":{"$ref":"https://example.test/schema"}}}}}]}`,
 		`{"messages":[{"role":"tool","tool_call_id":"c1","content":[{"type":"image_url","image_url":{"url":"file:///tmp/fixture"}}]}]}`,
 		`{"messages":[{"role":"user","content":"hi"}],"plugins":[{"id":"web"}]}`,
+		`{"messages":[{"role":"user","content":"hi"}],"reasoning":{"effort":"high","max_tokens":900000}}`,
+		`{"messages":[{"role":"user","content":"hi"}],"chat_template_kwargs":{"enable_thinking":true}}`,
 	} {
 		var b map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(body), &b); err != nil {
@@ -119,5 +137,31 @@ func TestOpenRouterToolOutputLimits(t *testing.T) {
 	}
 	if got := a.spend[time.Now().UTC().Format("2006-01-02")]["resource-or"]; got != 2*(131072+32768*10) {
 		t.Fatalf("incorrect reservation %d", got)
+	}
+}
+
+func TestOpenRouterReasoningEffort(t *testing.T) {
+	a := testAgent(t)
+	t.Setenv("TEST_REASONING_KEY", "test")
+	a.cfg.Resources = []Resource{{ID: "or", Name: "OR", Kind: "openrouter", BaseURL: "https://openrouter.ai/api/v1", Model: "deepseek/test", KeyEnv: "TEST_REASONING_KEY", RPM: 5, MonthlyUSD: 10}}
+	a.jsonClient.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/v1/key" {
+			return respond(200, `{"data":{"limit":10,"limit_remaining":10,"limit_reset":null}}`), nil
+		}
+		return respond(200, `{"data":{"id":"deepseek/test","endpoints":[{"tag":"plain","context_length":512,"pricing":{"prompt":"0","completion":"0"},"supported_parameters":["max_tokens"]},{"tag":"thinking","context_length":512,"pricing":{"prompt":"0.001","completion":"0.001"},"supported_parameters":["max_tokens","reasoning"]}]}}`), nil
+	})
+	a.client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		var b map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b["provider"]), `"only":["thinking"]`) || string(b["reasoning"]) != `{"effort":"high"}` || b["reasoning_effort"] != nil {
+			t.Fatal("wrong endpoint or reasoning parameter", b)
+		}
+		return respond(200, "{}"), nil
+	})
+	w := localCall(a, "POST", "/v1/chat/completions", `{"model":"deepseek/test","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high"}`, "")
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
 	}
 }

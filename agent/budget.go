@@ -158,12 +158,15 @@ func (a *Agent) quote(ctx context.Context, r Resource, key string, body map[stri
 	if e != nil || catalog.Data.ID != r.Model {
 		return priceQuote{}, errors.New("could not verify the OpenRouter model and pricing")
 	}
-	// Tool support can differ between endpoints for the same model.
+	// Tool and reasoning support can differ between endpoints for the same model.
 	var required []string
 	for _, key := range []string{"tools", "tool_choice", "parallel_tool_calls"} {
 		if body[key] != nil {
 			required = append(required, key)
 		}
+	}
+	if body["reasoning_effort"] != nil {
+		required = append(required, "reasoning")
 	}
 	var selected priceQuote
 	largestLimit := 0
@@ -218,6 +221,11 @@ func (a *Agent) quote(ctx context.Context, r Resource, key string, body map[stri
 	return selected, nil
 }
 func (q priceQuote) apply(body map[string]json.RawMessage) {
+	// Translate the validated scalar only on the final OpenRouter hop.
+	if effort := body["reasoning_effort"]; effort != nil {
+		body["reasoning"], _ = json.Marshal(map[string]json.RawMessage{"effort": effort})
+		delete(body, "reasoning_effort")
+	}
 	delete(body, "max_completion_tokens")
 	body["max_tokens"], _ = json.Marshal(q.Output)
 	body["provider"], _ = json.Marshal(map[string]any{"only": []string{q.Tag}, "allow_fallbacks": false, "require_parameters": true, "max_price": map[string]float64{"prompt": float64(q.Prompt) / 1e6, "completion": float64(q.Completion) / 1e6, "request": 0, "image": 0}})

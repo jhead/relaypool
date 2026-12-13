@@ -16,6 +16,10 @@ func validateSharedChat(b map[string]json.RawMessage) error {
 	for k := range b {
 		switch k {
 		case "model", "messages", "stream", "max_tokens", "max_completion_tokens", "temperature", "top_p", "stop", "seed", "presence_penalty", "frequency_penalty", "stream_options":
+		case "reasoning_effort":
+			if !slices.Contains([]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, chatString(b[k])) {
+				return errors.New("reasoning_effort must be none, minimal, low, medium, high, xhigh or max")
+			}
 		case "tools":
 			var tools []json.RawMessage
 			if json.Unmarshal(b[k], &tools) != nil {
