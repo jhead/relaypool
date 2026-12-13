@@ -59,8 +59,8 @@ struct RouterStatus: Decodable {
 struct Backend: Codable, Identifiable, Equatable {
     var id = UUID().uuidString.lowercased()
     var name = ""
-    var kind = "llama"
-    var base_url = "http://127.0.0.1:8080/v1"
+    var kind = "openai"
+    var base_url = ""
     private(set) var model = ""
     private(set) var models: [String] = []
     var api_key_env = ""
@@ -70,6 +70,20 @@ struct Backend: Codable, Identifiable, Equatable {
     static let modelLimit = 256
 
     init() {}
+
+    var keyAccount: String { "RELAYPOOL_BACKEND_" + id.replacingOccurrences(of: "-", with: "").uppercased() }
+
+    static func openRouter() -> Backend {
+        var b = Backend()
+        b.name = "OpenRouter"
+        b.kind = "openrouter"
+        b.base_url = "https://openrouter.ai/api/v1"
+        b.max_concurrent = 4
+        b.rpm = 10
+        b.monthly_usd = 5
+        b.api_key_env = b.keyAccount
+        return b
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, kind, base_url, model, models, api_key_env, rpm, monthly_usd, max_concurrent
@@ -167,6 +181,24 @@ struct CatalogTarget: Codable, Equatable {
     let base_url: String
     let api_key_env: String
     let api_key: String
+}
+
+struct LocalEndpoint: Decodable, Identifiable {
+    let engine: String
+    let name: String
+    let base_url: String
+    let configured: Bool
+    let detected: Bool
+    let models: [String]
+    var id: String { base_url }
+    var draft: Backend {
+        var b = Backend()
+        b.name = name
+        b.base_url = base_url
+        b.max_concurrent = 1
+        if detected && models.count == 1 { b.setModels(models) }
+        return b
+    }
 }
 
 struct BackendCatalog: Decodable {

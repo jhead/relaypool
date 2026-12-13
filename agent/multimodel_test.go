@@ -195,7 +195,7 @@ func TestEnrollmentUpdatesStableResourceAndPreservesSelection(t *testing.T) {
 		calls++
 		return respond(200, `{"data":[{"id":"two"},{"id":"one"}]}`), nil
 	})}
-	opts := llamaEnrollment{Base: r.BaseURL, Models: []string{"two", "two", "one"}}
+	opts := endpointEnrollment{Base: r.BaseURL, Models: []string{"two", "two", "one"}}
 	for i := 0; i < 2; i++ {
 		if err := opts.configure(context.Background(), client, &c); err != nil {
 			t.Fatal(err)

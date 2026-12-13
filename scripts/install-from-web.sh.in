@@ -6,13 +6,13 @@ usage() {
     cat <<'HELP'
 RelayPool Linux installer
   install.sh                    Install the CLI for the current user
-  install.sh --rtx [flags]      Enroll a llama.cpp contributor over Tailscale
+  install.sh --rtx [flags]      Enroll a local server over Tailscale
   install.sh --enroll [flags]   Enroll with explicit relaypool enroll flags
 
---rtx expects llama.cpp at http://127.0.0.1:8080/v1, selects all current
-models, and shares one concurrent slot. Override with --llama-url URL or
+--rtx expects a compatible server at http://127.0.0.1:8080/v1, selects all current
+models, and shares one concurrent slot. Override with --url URL or
 --max-concurrent N. For explicit network settings or individual models,
-use --enroll with --listen, --advertise, --llama-url and --model flags.
+use --enroll with --listen, --advertise, --url and --model flags.
 HELP
 }
 
@@ -90,7 +90,11 @@ main() {
     fi
     if [ "$mode" = --rtx ]; then
         configure_rtx
-        set -- --name 'RTX desktop' --llama-url http://127.0.0.1:8080/v1 --all-models --max-concurrent 1 \
+        case " $* " in
+            *" --url "*|*" --url="*|*" --llama-url "*|*" --llama-url="*|*" --detect "*|*" --engine "*|*" --engine="*) ;;
+            *) set -- --url http://127.0.0.1:8080/v1 "$@" ;;
+        esac
+        set -- --name 'RTX desktop' --all-models --max-concurrent 1 \
             --listen "$listen" --advertise "$advertise" "$@"
     fi
     set -- --control https://relaypool.jxh.io "$@"

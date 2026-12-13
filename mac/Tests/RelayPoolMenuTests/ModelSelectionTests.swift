@@ -3,6 +3,38 @@ import SwiftUI
 @testable import RelayPoolMenu
 
 final class ModelSelectionTests: XCTestCase {
+    @MainActor
+    func testLocalCatalogAndProviderDefaults() throws {
+        let presets = [
+            LocalEndpoint(engine: "ollama", name: "Ollama", base_url: "http://127.0.0.1:11434/v1", configured: false, detected: true, models: ["model"]),
+            LocalEndpoint(engine: "lmstudio", name: "LM Studio", base_url: "http://127.0.0.1:1234/v1", configured: false, detected: false, models: []),
+            LocalEndpoint(engine: "llama.cpp", name: "llama.cpp", base_url: "http://127.0.0.1:8080/v1", configured: true, detected: true, models: ["a", "b"])
+        ]
+        XCTAssertEqual(presets[0].draft.models, ["model"])
+        XCTAssertEqual(presets[0].draft.base_url, presets[0].base_url)
+        XCTAssertEqual(presets[0].draft.kind, "openai")
+        XCTAssertEqual(presets[0].draft.concurrentLimit, 1)
+        XCTAssertTrue(presets[2].draft.models.isEmpty)
+        let paid = Backend.openRouter()
+        XCTAssertEqual(paid.api_key_env, paid.keyAccount)
+        XCTAssertNotEqual(paid.keyAccount, Backend.openRouter().keyAccount)
+        XCTAssertEqual(paid.concurrentLimit, 4)
+        XCTAssertTrue(Backend().api_key_env.isEmpty)
+        if let path = ProcessInfo.processInfo.environment["RELAYPOOL_RENDER_CATALOG"] {
+            _ = NSApplication.shared
+            let rect = CGRect(x: 0, y: 0, width: 510, height: 625)
+            let content = ResourceCatalog(endpoints: presets, searching: false, problem: nil, refresh: {}) { _, _ in }
+            let host = NSHostingView(rootView: content)
+            host.frame = rect
+            let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: rect))
+            host.cacheDisplay(in: rect, to: bitmap)
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
+        }
+    }
+
     func testLegacySelectionAndResourceRoundTrip() throws {
         let legacy = Data(#"{"id":"gpu","name":"Local GPU","kind":"llama","base_url":"http://127.0.0.1:8080/v1","model":"old","max_concurrent":2,"rpm":5}"#.utf8)
         var backend = try JSONDecoder().decode(Backend.self, from: legacy)

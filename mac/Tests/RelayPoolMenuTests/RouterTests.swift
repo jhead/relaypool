@@ -68,6 +68,8 @@ final class RouterTests: XCTestCase {
         XCTAssertFalse(status.paused)
         XCTAssertEqual(status.endpoint, "http://" + listen + "/v1")
         XCTAssertFalse(try XCTUnwrap(router.config).contribute)
+        let presets = try await router.discoverLocal()
+        XCTAssertEqual(presets.map(\.engine), ["ollama", "lmstudio", "llama.cpp"])
         try await router.pause(true)
         try await router.edit { $0.device_name = "Isolated Mac integration test" }
         await router.refresh()

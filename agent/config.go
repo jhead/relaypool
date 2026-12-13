@@ -59,6 +59,11 @@ func validModelID(id string) bool {
 func (c Config) normalized() Config {
 	c.Resources = slices.Clone(c.Resources)
 	for i, r := range c.Resources {
+		if r.Kind == "openai" {
+			if base, err := modelBase(r.BaseURL); err == nil {
+				c.Resources[i].BaseURL = base
+			}
+		}
 		c.Resources[i].Models = selected(r.Models, r.Model)
 		if r.Model == "" && len(c.Resources[i].Models) > 0 {
 			c.Resources[i].Model = c.Resources[i].Models[0]
@@ -67,7 +72,7 @@ func (c Config) normalized() Config {
 	return c
 }
 
-// A second model or display name for a llama.cpp server still occupies the
+// A second model or display name for an inference server still occupies the
 // same backend. OpenRouter resources using the same key also share slots.
 func (r Resource) slotKey() string {
 	if r.Kind == "openrouter" {
@@ -76,7 +81,7 @@ func (r Resource) slotKey() string {
 		}
 		return "key-env:" + r.KeyEnv
 	}
-	return "backend:" + r.BaseURL
+	return "backend:" + endpointKey(r.BaseURL)
 }
 func backendLimits(resources []Resource) map[string]int {
 	limits := map[string]int{}
@@ -294,7 +299,7 @@ func (c Config) validate() error {
 		if e := permittedURL(r.BaseURL, true); e != nil {
 			return fmt.Errorf("resource %s: %w", r.Name, e)
 		}
-		if !strings.HasSuffix(r.BaseURL, "/v1") {
+		if r.Kind == "llama" && !strings.HasSuffix(r.BaseURL, "/v1") {
 			return errors.New("backend base_url must end in /v1")
 		}
 		if r.KeyEnv != "" && !envPattern.MatchString(r.KeyEnv) {
@@ -307,9 +312,11 @@ func (c Config) validate() error {
 			return errors.New("invalid limits")
 		}
 		switch r.Kind {
-		case "llama":
-			u, _ := cleanURL(r.BaseURL)
-			if strings.EqualFold(u.Hostname(), "openrouter.ai") {
+		case "llama", "openai":
+			if _, err := modelBase(r.BaseURL); err != nil {
+				return err
+			}
+			if isOpenRouter(r.BaseURL) {
 				return errors.New("use openrouter kind for OpenRouter")
 			}
 			if r.MonthlyUSD != 0 {
@@ -320,7 +327,7 @@ func (c Config) validate() error {
 				return errors.New("OpenRouter requires its official endpoint, a key environment variable, positive RPM and monthly USD limit")
 			}
 		default:
-			return errors.New("kind must be llama or openrouter")
+			return errors.New("kind must be openai, llama or openrouter")
 		}
 	}
 	names := map[string]bool{"auto": true}

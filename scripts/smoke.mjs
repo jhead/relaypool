@@ -181,7 +181,7 @@ async function main() {
     const port = await freePort();
     const config = {device_name:label, control_url:origin, contribute, share_analytics:true,
       peer_listen:"127.0.0.1:" + peerPort, advertise_url:local(peerPort),
-      resources:[{id,name:label,kind:"llama",base_url:await backend(model,contribute?[model,"qwen/secondary:chat","hidden-model"]:[model]),model,models:contribute?[model,"qwen/secondary:chat"]:[model],api_key_env:"",rpm:0,monthly_usd:0,max_concurrent:contribute?2:1}],
+      resources:[{id,name:label,kind:"openai",base_url:await backend(model,contribute?[model,"qwen/secondary:chat","hidden-model"]:[model]),model,models:contribute?[model,"qwen/secondary:chat"]:[model],api_key_env:"",rpm:0,monthly_usd:0,max_concurrent:contribute?2:1}],
       pools:contribute ? [] : [{name:"desk-first",members:[remoteID,id]},{name:"desktop-only",members:[remoteID]}]};
     // A configured but unavailable paid backend must remain visible to a new teammate.
     // An explicitly empty key prevents provider traffic during this fixture.

@@ -19,19 +19,22 @@
 
 ## Why RelayPool?
 
-- **Balance concurrent requests.** Set limits per server and route new work to the least busy machine.
-- **Choose your fallback.** Try your own machines first, then OpenRouter with rate and spending limits.
-- **Share a GPU with your team.** Pick models from llama.cpp’s catalog and share them over Tailscale.
-- **Trace each request.** See routing attempts, time to first token, and reported costs. Team logs are opt-in and exclude prompts and replies.
+Combine desktop GPUs, Apple silicon Macs, and hosted models behind one OpenAI-compatible endpoint.
+
+- **Balance requests** across machines as their slots fill up.
+- **Discover local models** in Ollama, LM Studio, and llama.cpp.
+- **Choose your fallback** with ordered pools and spending limits for OpenRouter.
+- **Share compute** over Tailscale while provider keys stay on their host.
+- **Trace requests** with per-model latency, usage, and opt-in team reports.
 
 ## Quick start
 
-You’ll need a running [llama.cpp server](docs/linux.md#start-a-model-server), an [OpenRouter key](mac/README.md#openrouter-credentials), or a team that already shares a model.
+Start a local model server, connect a hosted API, or join a team that already shares models.
 
 ### macOS
 
 1. [Download the DMG](https://github.com/jhead/relaypool/releases/latest/download/RelayPool-macOS-arm64.dmg) for Apple Silicon running macOS 14 or later. Drag **RelayPool** to **Applications** and open it.
-2. Open **This device → Add resource**. Enter your llama.cpp URL (e.g. `http://127.0.0.1:8080/v1`) or choose **OpenRouter**. Select your models and save.
+2. Open **This device → Add resource**. Choose a detected server, **OpenRouter**, or **OpenAI-compatible endpoint**. Select your models and save.
 
 To use shared models instead, open **Team**, enter `https://relaypool.jxh.io`, and choose **Start device enrollment**.
 
@@ -45,14 +48,16 @@ curl -fsSLo relaypool.sources https://relaypool.jxh.io/apt/relaypool.sources &&
   sudo apt update && sudo apt install relaypool
 ```
 
-Enroll as your regular user and approve the code in a browser. This example connects a local llama.cpp server. For team models only, omit `--llama-url` and `--all-models`. To [share your GPU](docs/linux.md#share-a-gpu-over-tailscale), use the Tailscale setup instead.
+Run as your regular user. The example connects one detected server and selects its current models. If several are running, replace `--detect` with `--engine ollama`, `--engine lmstudio`, `--engine llama.cpp`, or `--url URL`. For team access alone, omit `--detect --all-models`. Approve the code in your browser.
 
 ```sh
-relaypool enroll --control https://relaypool.jxh.io \
-  --llama-url http://127.0.0.1:8080/v1 --all-models
+relaypool discover
+relaypool enroll --control https://relaypool.jxh.io --detect --all-models
 systemctl --user daemon-reload
 systemctl --user enable --now relaypool.service
 ```
+
+[Manage resources and pools](docs/linux.md#manage-the-running-router) · [Share a GPU over Tailscale](docs/linux.md#share-a-gpu-over-tailscale)
 
 ### Send a request
 
@@ -68,4 +73,4 @@ Use an exact model ID from `GET /v1/models` to route only to machines serving th
 
 ## Guides
 
-[Mac app](mac/README.md) · [Linux and WSL](docs/linux.md) · [Teams and privacy](docs/teams.md) · [Routing and limits](agent/README.md#routing-and-health) · [Self-hosting](cloud/README.md) · [Build and test](RELEASES.md#build-and-test)
+[Mac app](mac/README.md) · [Linux and WSL](docs/linux.md) · [Teams and privacy](docs/teams.md) · [Routing and limits](agent/README.md#routing-and-health) · [Self-host on Cloudflare](docs/self-hosting.md) · [Build and test](RELEASES.md#build-and-test)

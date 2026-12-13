@@ -210,6 +210,10 @@ final class Router: ObservableObject {
         }
     }
 
+    func discoverLocal() async throws -> [LocalEndpoint] {
+        try JSONDecoder().decode([LocalEndpoint].self, from: await request("discover"))
+    }
+
     func discoverModels(_ target: CatalogTarget) async throws -> BackendCatalog {
         let data = try await request("models", method: "POST", body: JSONEncoder().encode(target))
         return try JSONDecoder().decode(BackendCatalog.self, from: data)

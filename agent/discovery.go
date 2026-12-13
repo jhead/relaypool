@@ -31,16 +31,23 @@ func modelBase(raw string) (string, error) {
 		return "", err
 	}
 	u, _ := cleanURL(raw)
-	switch {
-	case u.Path == "":
+	if u.Path == "" {
 		u.Path = "/v1"
-	case strings.HasSuffix(u.Path, "/v1/models"):
-		u.Path = strings.TrimSuffix(u.Path, "/models")
-	case !strings.HasSuffix(u.Path, "/v1"):
-		return "", errors.New("enter the server origin or its API base ending in /v1")
+	} else {
+		for _, suffix := range []string{"/chat/completions", "/models"} {
+			if strings.HasSuffix(u.Path, suffix) {
+				u.Path = strings.TrimSuffix(u.Path, suffix)
+				break
+			}
+		}
+		if u.Path == "" {
+			return "", errors.New("enter an API base path, such as /v1")
+		}
 	}
 	return u.String(), nil
 }
+
+var errNoCatalog = errors.New("server has no model catalog (HTTP 404 or 405); enter model IDs manually")
 
 func listBackendModels(ctx context.Context, client *http.Client, base, key string) ([]string, error) {
 	var catalog struct {
@@ -53,6 +60,9 @@ func listBackendModels(ctx context.Context, client *http.Client, base, key strin
 	}
 	status, err := callJSON(ctx, client, "GET", base+"/models", key, nil, &catalog)
 	if err != nil {
+		if status == 404 || status == 405 {
+			return nil, errNoCatalog
+		}
 		if status == 401 || status == 403 {
 			return nil, errors.New("the server denied model discovery; check the backend API key")
 		}
@@ -112,7 +122,7 @@ func singleModel(c modelCatalog) (string, error) {
 
 func discoverCommand(args []string) error {
 	flags := flag.NewFlagSet("models", flag.ContinueOnError)
-	base := flags.String("url", "http://127.0.0.1:8080/v1", "Inference server origin or /v1 base URL")
+	base := flags.String("url", "http://127.0.0.1:8080/v1", "Server origin or OpenAI-compatible API base URL")
 	strict := flags.Bool("private-only", false, "Require loopback or verified Tailscale discovery")
 	keyEnv := flags.String("api-key-env", "", "Environment variable containing the backend API key")
 	if err := flags.Parse(args); err != nil {
@@ -146,15 +156,20 @@ func discoverCommand(args []string) error {
 	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
-type llamaEnrollment struct {
+type endpointEnrollment struct {
 	Base          string
+	Name          string
+	RPM           *int
+	Monthly       *float64
+	OpenRouter    bool
+	Detected      *localEndpoint
 	KeyEnv        string
 	MaxConcurrent int
 	Models        []string
 	All           bool
 }
 
-func (l llamaEnrollment) configure(ctx context.Context, client *http.Client, c *Config) error {
+func (l endpointEnrollment) configure(ctx context.Context, client *http.Client, c *Config) error {
 	base, err := modelBase(l.Base)
 	if err != nil {
 		return err
@@ -169,7 +184,7 @@ func (l llamaEnrollment) configure(ctx context.Context, client *http.Client, c *
 	// resource or invalidates existing pool references.
 	index := -1
 	for i, r := range c.Resources {
-		if r.Kind == "llama" && r.BaseURL == base {
+		if (r.Kind == "openrouter") == l.OpenRouter && endpointKey(r.BaseURL) == endpointKey(base) {
 			if index < 0 {
 				index = i
 			}
@@ -179,9 +194,28 @@ func (l llamaEnrollment) configure(ctx context.Context, client *http.Client, c *
 			}
 		}
 	}
-	r := Resource{Kind: "llama", ID: randomID(16), Name: c.DeviceName, BaseURL: base}
+	r := Resource{Kind: "openai", ID: randomID(16), Name: c.DeviceName, BaseURL: base}
 	if index >= 0 {
 		r = c.Resources[index]
+	}
+	if l.OpenRouter {
+		r.Kind = "openrouter"
+		if index < 0 {
+			r.Name = "OpenRouter"
+			r.RPM = 10
+			r.MonthlyUSD = 5
+		}
+	} else if isOpenRouter(base) {
+		return errors.New("use --openrouter with a dedicated capped key")
+	}
+	if l.Name != "" {
+		r.Name = l.Name
+	}
+	if l.RPM != nil {
+		r.RPM = *l.RPM
+	}
+	if l.Monthly != nil {
+		r.MonthlyUSD = *l.Monthly
 	}
 	if l.KeyEnv != "" {
 		r.KeyEnv = l.KeyEnv
@@ -191,9 +225,14 @@ func (l llamaEnrollment) configure(ctx context.Context, client *http.Client, c *
 	}
 	models := l.Models
 	if l.All || len(models) == 0 && index < 0 {
-		catalog, err := discoverBackend(ctx, client, discoveryRequest{BaseURL: base, KeyEnv: r.KeyEnv})
-		if err != nil {
-			return err
+		var catalog modelCatalog
+		if l.Detected != nil {
+			catalog = l.Detected.modelCatalog
+		} else {
+			catalog, err = discoverBackend(ctx, client, discoveryRequest{BaseURL: base, KeyEnv: r.KeyEnv})
+			if err != nil {
+				return err
+			}
 		}
 		if l.All {
 			models = catalog.Models

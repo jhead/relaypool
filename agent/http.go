@@ -139,6 +139,12 @@ func (a *Agent) adminHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	st := 400
 	switch r.Method + " " + r.URL.Path {
+	case "GET /admin/discover":
+		a.mu.RLock()
+		c := a.cfg
+		a.mu.RUnlock()
+		send(w, 200, discoverLocal(r.Context(), a.privateJSONClient, c))
+		return
 	case "POST /admin/models":
 		var query discoveryRequest
 		if e = decode(w, r, &query); e == nil {

@@ -19,30 +19,7 @@ Manage the hosted issuer, OIDC client ID and D1 binding in the operator’s loca
 
 ## Deploy
 
-You need a Cloudflare account with Workers and D1 enabled, a Worker hostname, and an OIDC application. The included configuration supports Auth0 Universal Login, passkeys and open registration. An alternative provider must supply OpenID discovery, RS256 ID tokens, authorization code with S256 PKCE and `client_secret_post` authentication.
-
-1. Install Node.js 22.13 or newer. Run the following commands from this directory.
-
-   ```sh
-   npm ci
-   npm test
-   npx wrangler login
-   npx wrangler d1 create relaypool
-   ```
-
-2. For a new deployment, copy `wrangler.production.example.toml` to the Git-ignored `wrangler.production.toml`. Enter the Cloudflare account ID and the returned D1 UUID. Choose a Worker name and set `PUBLIC_ORIGIN` and the custom-domain route to your host. A workers.dev deployment can use `workers_dev = true`, omit the custom-domain `routes` setting, and set `PUBLIC_ORIGIN` to the corresponding workers.dev HTTPS origin. Omit its trailing slash. For a deployment serving only the API, remove the optional `[assets]` section. Set the rate limiter namespace ID to a positive integer unique within your Cloudflare account. [Cloudflare D1 setup](https://developers.cloudflare.com/d1/get-started/) · [Rate limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
-
-3. In Auth0, create a **Regular Web Application**. Enable the authorization code grant, RS256 signing and the POST client-secret authentication method. Set its Allowed Callback URL to `https://<worker-host>/auth/callback`. Enable a database connection for the app, allow sign-ups and turn on passkeys in the connection's authentication methods. Auth0 controls whether users can also sign in with another method. Enter the discovery document's exact `issuer` value in `OIDC_ISSUER` (Auth0 commonly includes a trailing slash). Put the application's Client ID in `OIDC_CLIENT_ID`. [Auth0 application settings](https://auth0.com/docs/get-started/applications/application-settings) · [Auth0 passkeys](https://auth0.com/docs/authenticate/database-connections/passkeys)
-
-4. Apply the migration and deploy. Set the secret through Wrangler's secure prompt. Device approval becomes available once the secret is set. [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
-
-   ```sh
-   npx wrangler d1 migrations apply DB --remote --config wrangler.production.toml
-   npx wrangler deploy --config wrangler.production.toml
-   npx wrangler secret put OIDC_CLIENT_SECRET --config wrangler.production.toml
-   ```
-
-5. Open `https://<worker-host>/health` and look for `{"status":"ok"}`. Enroll a Mac and a WSL device with the same identity. Check that a second account sees its own empty team, then create and redeem an invitation. Use a team pool to send a request to the other device. Each contributor needs a reachable HTTPS address or a Tailscale address accessible from the consuming device.
+Follow the [Cloudflare self-hosting guide](../docs/self-hosting.md) to configure D1, the Worker, your identity provider, and the dashboard.
 
 ## Local development
 

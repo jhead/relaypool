@@ -136,6 +136,9 @@ func (a *Agent) inspectModels(ctx context.Context, r Resource, private bool) mod
 		}
 	}
 	ids, err := listBackendModels(ctx, client, r.BaseURL, key)
+	if r.Kind == "openai" && errors.Is(err, errNoCatalog) {
+		return modelHealth{selected(r.Models, r.Model), "Catalog unavailable. Using configured model IDs."}
+	}
 	if err != nil {
 		return modelHealth{[]string{}, err.Error()}
 	}
@@ -239,6 +242,11 @@ func (a *Agent) heartbeatLocked(serving bool) heartbeatBody {
 	limits := backendLimits(c.Resources)
 	for _, r := range c.Resources {
 		cfg := resourceAdvert{PrivatePeer: r.privateEligible() && privateTargetURL(c.AdvertiseURL, false), ID: r.ID, Name: r.Name, Kind: r.Kind, Model: r.Model, Models: selected(r.Models, r.Model), BaseURL: strings.TrimRight(c.AdvertiseURL, "/") + "/peer/" + r.ID + "/v1", MaxConcurrent: limits[r.slotKey()]}
+		// Older control planes and peers use "llama" for all private-capable
+		// Chat Completions relays. Do not publish the provider URL or key.
+		if cfg.Kind == "openai" {
+			cfg.Kind = "llama"
+		}
 		body.Configured = append(body.Configured, cfg)
 		if serving && !a.paused && a.health[r.ID] && (!c.PrivateOnly || cfg.PrivatePeer) {
 			if models := a.modelsLocked(r); len(models) > 0 {

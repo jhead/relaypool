@@ -59,13 +59,13 @@ private struct Field<Control: View>: View {
 
 struct AddResourceButton: View {
     @ObservedObject var router: Router
-    @State private var draft: Backend?
+    @State private var adding = false
 
     var body: some View {
-        Button { draft = Backend() } label: { Label("Add resource", systemImage: "plus") }
+        Button { adding = true } label: { Label("Add resource", systemImage: "plus") }
             .fixedSize()
             .help("Add a backend that this Mac will route requests to")
-            .sheet(item: $draft) { BackendEditor(router: router, initial: $0) }
+            .sheet(isPresented: $adding) { AddResourceFlow(router: router) }
     }
 }
 
@@ -101,7 +101,7 @@ struct DevicePage: View {
             SectionTitle(title: "Routed through this Mac", count: config.resources.count)
             Panel {
                 if config.resources.isEmpty {
-                    EmptyMessage(icon: "cpu", title: "No configured resources", message: "Add a running llama.cpp server or a capped OpenRouter key to use this Mac for inference.")
+                    EmptyMessage(icon: "cpu", title: "No configured resources", message: "Connect a local server, OpenRouter or another OpenAI-compatible API.")
                 } else {
                     ForEach(Array(config.resources.enumerated()), id: \.element.id) { index, backend in
                         if index > 0 { Divider().padding(.vertical, 8) }
@@ -126,7 +126,7 @@ struct DevicePage: View {
                                 if let live { ResourceStatus(resource: live) }
                             }
                             HStack(spacing: 8) {
-                                Text(backend.kind == "openrouter" ? "OpenRouter" : "llama.cpp")
+                                Text(backend.kind == "openrouter" ? "OpenRouter" : backend.base_url).lineLimit(1).truncationMode(.middle).help(backend.base_url)
                                 Text("·").accessibilityHidden(true)
                                 Text(backend.concurrentLimit == 1 ? "1 concurrent request" : "\(backend.concurrentLimit) concurrent requests")
                             }.font(.caption).foregroundStyle(.secondary)
@@ -185,6 +185,43 @@ struct DevicePage: View {
 
 }
 
+private struct AddResourceFlow: View {
+    @ObservedObject var router: Router
+    @State private var selection: Backend?
+    @State private var catalog: BackendCatalog?
+    @State private var endpoints = [LocalEndpoint]()
+    @State private var scanning = true
+    @State private var problem: String?
+    @State private var revision = 0
+
+    var body: some View {
+        if let selection {
+            BackendEditor(router: router, initial: selection, initialCatalog: catalog) {
+                self.selection = nil
+                catalog = nil
+            }
+        } else {
+            ResourceCatalog(endpoints: endpoints, searching: scanning, problem: problem, refresh: { revision += 1 }) {
+                selection = $0
+                catalog = $1
+            }
+            .task(id: revision) {
+                scanning = true
+                problem = nil
+                do {
+                    let result = try await router.discoverLocal()
+                    guard !Task.isCancelled else { return }
+                    endpoints = result
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    problem = "Couldn’t check local servers. You can still enter a URL below."
+                }
+                scanning = false
+            }
+        }
+    }
+}
+
 private struct BackendEditor: View {
     @ObservedObject var router: Router
     @State private var backend: Backend
@@ -214,6 +251,7 @@ private struct BackendEditor: View {
             catalog = nil
             catalogTarget = nil
         }
+        if catalogTarget == input, catalog != nil, lookup.refresh == 0 { return }
         discoveryError = nil
         inProgress = false
         // Credentialed discovery runs only after the user confirms the exact target.
@@ -262,18 +300,30 @@ private struct BackendEditor: View {
             await loadCatalog(Lookup(target: target, refresh: refreshNumber))
         }
     }
-    init(router: Router, initial: Backend) {
+    private let back: (() -> Void)?
+    private let originalURL: String
+
+    init(router: Router, initial: Backend, initialCatalog: BackendCatalog? = nil, back: (() -> Void)? = nil) {
         self.router = router
+        self.back = back
+        originalURL = initial.base_url
         _backend = State(initialValue: initial)
-        title = router.config?.resources.contains(where: { $0.id == initial.id }) == true
-            ? "Edit inference resource" : "Add inference resource"
+        if let initialCatalog {
+            _catalog = State(initialValue: initialCatalog)
+            _catalogTarget = State(initialValue: CatalogTarget(base_url: initial.base_url, api_key_env: "", api_key: ""))
+            _automaticModel = State(initialValue: initial.models.first)
+        }
+        title = back == nil ? "Edit resource" : initial.name.isEmpty ? "Connect an endpoint" : "Connect " + initial.name
     }
 
     private let title: String
     private var valid: Bool {
         !backend.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !backend.models.isEmpty && backend.models.count <= Backend.modelLimit &&
-        !backend.base_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !backend.base_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        (backend.kind != "openrouter" || !backend.api_key_env.isEmpty) &&
+        (key.isEmpty || !backend.api_key_env.isEmpty) &&
+        (back == nil || !router.managed || backend.api_key_env != backend.keyAccount || !key.isEmpty)
     }
 
     @MainActor private func save() async throws {
@@ -283,60 +333,62 @@ private struct BackendEditor: View {
             try await Secrets.put(key, account: backend.api_key_env)
         }
         var saved = backend
+        if saved.kind == "llama", saved.base_url != originalURL { saved.kind = "openai" }
         if catalogTarget == target, let catalog { saved.base_url = catalog.base_url }
         try await router.edit {
+            if saved.kind != "openrouter", $0.resources.contains(where: { $0.id != saved.id && $0.base_url == saved.base_url }) {
+                throw LocalError.message("This server is already configured. Edit it in This device to change the selected models.")
+            }
             if let index = $0.resources.firstIndex(where: { $0.id == saved.id }) { $0.resources[index] = saved }
             else { $0.resources.append(saved) }
         }
         if restart { await router.restartManaged() }
     }
 
-    private func changeProvider(_ value: String) {
-        backend.setModels([])
-        automaticModel = nil
-        userEditedModels = false
-        if value == "openrouter" {
-            backend.base_url = "https://openrouter.ai/api/v1"
-            backend.max_concurrent = 4
-            backend.rpm = 10
-            backend.monthly_usd = 5
-            if backend.api_key_env.isEmpty { backend.api_key_env = "RELAYPOOL_BACKEND_" + backend.id.replacingOccurrences(of: "-", with: "").uppercased() }
-        } else {
-            backend.base_url = "http://127.0.0.1:8080/v1"
-            backend.max_concurrent = 1
-            backend.monthly_usd = 0
-            backend.rpm = 0
-            backend.api_key_env = ""
-            key = ""
-        }
-    }
-
     var body: some View {
-        SheetFrame(title: title, saveTitle: "Save resource", idealHeight: 570, valid: valid, save: save) {
+        SheetFrame(title: title, saveTitle: "Save resource", idealHeight: 625, valid: valid, save: save) {
+            if let back {
+                Button(action: back) { Label("Resource catalog", systemImage: "chevron.left") }
+                    .buttonStyle(.borderless)
+            }
             Section {
-                Picker("Provider", selection: $backend.kind) {
-                    Text("llama.cpp").tag("llama")
-                    Text("OpenRouter").tag("openrouter")
-                }.pickerStyle(.segmented)
-                .onChange(of: backend.kind) { _, value in changeProvider(value) }
-                TextField("Display name", text: $backend.name, prompt: Text("e.g. MacBook Pro"))
-                Field(title: "Backend URL") {
-                    TextField("http://127.0.0.1:8080/v1", text: $backend.base_url)
-                        .textFieldStyle(.roundedBorder)
+                TextField("Display name", text: $backend.name, prompt: Text("e.g. Desktop GPU"))
+                if backend.kind == "openrouter" {
+                    LabeledContent("Provider", value: "OpenRouter")
+                } else {
+                    Field(title: "OpenAI-compatible API base URL") {
+                        TextField("https://api.example.com/v1", text: $backend.base_url)
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: backend.base_url) { _, _ in
+                                if !backend.api_key_env.isEmpty || !key.isEmpty {
+                                    backend.api_key_env = ""
+                                    key = ""
+                                    approvedTarget = nil
+                                }
+                            }
+                    }
                 }
             } header: { Text("Connection") } footer: {
-                Text("Shared requests reach this backend through this Mac. If another device already shares it, use its entry in Overview.")
+                Text("Shared requests go through this Mac. It must stay online while your team uses this resource.")
             }
             Section("Credentials") {
-                Field(title: "API key environment variable") {
-                    TextField("Optional for llama.cpp", text: $backend.api_key_env).textFieldStyle(.roundedBorder)
+                if router.managed, backend.api_key_env.isEmpty {
+                    Button("Add API key…") { backend.api_key_env = Backend().keyAccount }
                 }
                 if router.managed, !backend.api_key_env.isEmpty {
-                    Field(title: "Backend key in Keychain") {
-                        SecureField("Leave blank to keep existing key", text: $key).textFieldStyle(.roundedBorder)
+                    Field(title: "API key in Keychain") {
+                        SecureField(back == nil ? "Leave blank to keep existing key" : "Paste a provider key", text: $key)
+                            .textFieldStyle(.roundedBorder)
                     }
-                    Text("Saving a key restarts this app’s router and interrupts active requests. Keychain variables must begin with RELAYPOOL_BACKEND_.")
+                    Text("Saving a new key restarts the router and interrupts active requests.")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                if router.managed {
+                    DisclosureGroup("Environment variable") {
+                        TextField("RELAYPOOL_BACKEND_…", text: $backend.api_key_env).textFieldStyle(.roundedBorder)
+                    }
+                } else {
+                    TextField("API key environment variable", text: $backend.api_key_env)
                 }
             }
             modelField
@@ -346,7 +398,7 @@ private struct BackendEditor: View {
                         .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 65)
                     Stepper("Concurrent requests", value: $backend.concurrentLimit, in: 1...1024).labelsHidden()
                 }
-                Text(backend.kind == "llama" ? "Match your llama.cpp server’s parallel slots. Other requests spill over to eligible pool members." : "Limits concurrent paid requests across local and team clients.")
+                Text(backend.kind == "openrouter" ? "Limits concurrent paid requests across local and team clients." : "Set the number of requests this server can handle at once. For paid APIs, set a spending cap with your provider.")
                     .font(.caption).foregroundStyle(.secondary)
                 TextField("Requests per minute", value: $backend.rpm, format: .number)
                 if backend.kind == "openrouter" {

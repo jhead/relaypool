@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-var errPrivateTarget = errors.New("private-only inference requires a loopback or verified Tailscale llama.cpp endpoint")
+var errPrivateTarget = errors.New("private-only inference requires a loopback or verified Tailscale endpoint")
 
 // This is an eligibility check. The transport establishes the actual Tailscale
 // identity before sending a request to a non-loopback destination.
@@ -22,10 +22,10 @@ func privateTargetURL(raw string, allowLoopback bool) bool {
 	return allowLoopback && loopback(u.Hostname()) || tailscale(u.Hostname())
 }
 func (r Resource) privateEligible() bool {
-	return r.Kind == "llama" && privateTargetURL(r.BaseURL, true)
+	return (r.Kind == "llama" || r.Kind == "openai") && privateTargetURL(r.BaseURL, true)
 }
 func (p Peer) privateRelayEligible() bool {
-	return p.Kind == "llama" && p.PrivatePeer && privateTargetURL(p.BaseURL, false)
+	return (p.Kind == "llama" || p.Kind == "openai") && p.PrivatePeer && privateTargetURL(p.BaseURL, false)
 }
 func (a *Agent) privateOnly() bool { a.mu.RLock(); defer a.mu.RUnlock(); return a.cfg.PrivateOnly }
 

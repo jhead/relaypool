@@ -21,7 +21,18 @@ const usage = `RelayPool — local inference router
 
   relaypool serve
   relaypool enroll --control URL [--name NAME] [--serve]
-       [--llama-url URL [--model MODEL ... | --all-models] [--api-key-env NAME] --advertise URL --listen HOST:PORT]
+       [--detect | --engine ollama|lmstudio|llama.cpp | --url URL | --openrouter]
+       [--model ID ... | --all-models] [--api-key-env NAME] [--advertise URL --listen HOST:PORT]
+  relaypool discover [--all]
+  relaypool resource set (--detect | --engine ENGINE | --url URL | --openrouter)
+       [--resource-name NAME] [--model ID ... | --all-models] [--api-key-env NAME]
+       [--max-concurrent N] [--rpm N] [--monthly-usd USD]
+  relaypool resource remove ID
+  relaypool pool set NAME least_busy|ordered RESOURCE_ID ...
+  relaypool pool remove NAME
+  relaypool config apply FILE|-
+  relaypool analytics [--scope local|team] [--role client|contributor] [--hours 24]
+       [--pool NAME] [--model ID] [--resource ID]
   relaypool models [--url URL] [--api-key-env NAME]
   relaypool status | config | pause | resume | invite | join CODE
   relaypool check RESOURCE_ID_OR_NAME
@@ -48,6 +59,18 @@ func execute(args []string) error {
 	dir, e := homeDir()
 	if e != nil {
 		return e
+	}
+	switch args[0] {
+	case "discover":
+		return discoverLocalCommand(dir, args[1:])
+	case "analytics":
+		return analyticsCommand(dir, args[1:])
+	case "resource", "pool":
+		return editRunningConfig(dir, args)
+	case "config":
+		if len(args) > 1 {
+			return editRunningConfig(dir, args)
+		}
 	}
 	if args[0] != "serve" && args[0] != "enroll" {
 		return cliRequest(dir, args)
@@ -76,22 +99,12 @@ func execute(args []string) error {
 	c := a.cfg
 	control := f.String("control", c.ControlURL, "Cloudflare control origin")
 	name := f.String("name", c.DeviceName, "Device name")
-	llama := f.String("llama-url", "", "llama.cpp base URL ending in /v1")
-	var models []string
-	f.Func("model", "Select a llama.cpp model ID; repeat for multiple models", func(id string) error {
-		if !validModelID(id) {
-			return errors.New("invalid model ID")
-		}
-		models = append(models, id)
-		return nil
-	})
-	all := f.Bool("all-models", false, "Select the entire currently advertised llama.cpp catalog")
-	keyEnv := f.String("api-key-env", "", "Environment variable containing the llama.cpp API key")
+	var endpoint endpointFlags
+	endpoint.bind(f)
 	advertise := f.String("advertise", c.AdvertiseURL, "Network origin for peer inference")
 	listen := f.String("listen", c.PeerListen, "Peer bind address")
 	privateOnly := f.Bool("private-only", c.PrivateOnly, "Limit inference to loopback and verified Tailscale routes")
 	share := f.Bool("share-analytics", c.ShareAnalytics, "Share metadata and usage from this router with its team")
-	slots := f.Int("max-concurrent", 0, "Maximum simultaneous requests for this llama resource (default 1)")
 	serve := f.Bool("serve", false, "Run after enrollment")
 	if e = f.Parse(args[1:]); e != nil {
 		return e
@@ -105,28 +118,8 @@ func execute(args []string) error {
 	c.DeviceName = *name
 	c.PeerListen = *listen
 	c.AdvertiseURL = strings.TrimRight(*advertise, "/")
-	if *slots < 0 || *slots > 1024 {
-		return errors.New("--max-concurrent must be between 1 and 1024, or 0 for default")
-	}
-	if *slots > 0 && *llama == "" {
-		return errors.New("--max-concurrent requires --llama-url")
-	}
-	if *llama != "" || len(models) > 0 || *all || *keyEnv != "" {
-		if *llama == "" {
-			return errors.New("model selection and --api-key-env require --llama-url")
-		}
-		opts := llamaEnrollment{Base: *llama, KeyEnv: *keyEnv, MaxConcurrent: *slots, Models: models, All: *all}
-		client := a.jsonClient
-		if c.PrivateOnly {
-			base, err := modelBase(*llama)
-			if err != nil || !privateTargetURL(base, true) {
-				return errors.New("private inference requires loopback or a Tailscale backend")
-			}
-			client = a.privateJSONClient
-		}
-		if e = opts.configure(ctx, client, &c); e != nil {
-			return e
-		}
+	if e = endpoint.apply(ctx, f, &c, true); e != nil {
+		return e
 	}
 	c.Contribute = c.AdvertiseURL != ""
 	c = c.normalized()
@@ -202,6 +195,16 @@ func cliRequest(dir string, args []string) error {
 	if args[0] != "join" && args[0] != "revoke" && args[0] != "check" && args[0] != "private-only" && len(args) != 1 {
 		return errors.New(usage)
 	}
+	method := "GET"
+	if args[0] == "revoke" {
+		method = "DELETE"
+	} else if in != nil {
+		method = "POST"
+	}
+	return adminRequest(dir, method, path, in, nil)
+}
+
+func adminRequest(dir, method, path string, in, out any) error {
 	token, e := os.ReadFile(filepath.Join(dir, "admin.token"))
 	if e != nil {
 		return e
@@ -214,14 +217,12 @@ func cliRequest(dir string, args []string) error {
 	if u, e := cleanURL(local); e != nil || !loopback(u.Hostname()) {
 		return errors.New("local admin requires a loopback address")
 	}
-	method := "GET"
-	if args[0] == "revoke" {
-		method = "DELETE"
-	}
 	var body io.Reader
 	if in != nil {
-		method = "POST"
-		b, _ := json.Marshal(in)
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
 		body = bytes.NewReader(b)
 	}
 	req, e := http.NewRequest(method, local+path, body)
@@ -236,7 +237,10 @@ func cliRequest(dir string, args []string) error {
 		return fmt.Errorf("cannot reach running daemon: %w", e)
 	}
 	defer resp.Body.Close()
-	if args[0] == "check" && resp.StatusCode == 200 {
+	if resp.StatusCode == 200 && out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	if path == "/admin/reachability" && resp.StatusCode == 200 {
 		var result reachabilityReport
 		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 			return err
@@ -249,7 +253,9 @@ func cliRequest(dir string, args []string) error {
 		}
 		return nil
 	}
-	io.Copy(os.Stdout, io.LimitReader(resp.Body, 2<<20))
+	if _, err := io.Copy(os.Stdout, resp.Body); err != nil {
+		return err
+	}
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

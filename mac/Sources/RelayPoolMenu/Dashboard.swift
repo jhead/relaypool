@@ -208,8 +208,8 @@ struct Overview: View {
             Panel {
                 if router.resources.isEmpty {
                     EmptyMessage(icon: "cpu", title: "No resources connected", message: router.status?.enrolled == true
-                                 ? "Add a llama.cpp server or OpenRouter account on this Mac. Resources shared by teammates will also appear here."
-                                 : "Add a llama.cpp server or OpenRouter account on this Mac, or connect to a team with shared resources.")
+                                 ? "Connect a local model server or a hosted API. Resources shared by teammates will also appear here."
+                                 : "Connect a local model server or a hosted API, or connect to a team with shared resources.")
                     if router.status?.enrolled != true {
                         Button("Connect to team") { router.page = .team }
                             .padding(.leading, 52).padding(.top, 3)

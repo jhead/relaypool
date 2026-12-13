@@ -16,7 +16,7 @@ In **Routing pools**, create a pool named `everyday`. Choose **Least busy first*
 
 | Client model | Where the request goes |
 | --- | --- |
-| `auto` | Available hardware first, then OpenRouter if configured |
+| `auto` | Compatible endpoints (including hosted APIs) first, then OpenRouter |
 | `everyday` | A member of your custom pool, using its default model |
 | `desktop-chat` | Any available resource serving that model |
 | `pool:everyday:desktop-chat` | Only members of that pool serving that model |
@@ -27,7 +27,7 @@ Pool definitions belong to each requesting device. All team members discover the
 
 Choose **Check connection** on a Mac or run `relaypool check "RTX desktop"` on Linux. Use the resource ID from `relaypool status` if names overlap. The check tests the configured port from this device without sending a prompt. A reachable server may still need to load a model.
 
-Enable **This device → Private inference** on Mac or run `relaypool private-only on` on Linux. New requests can use only loopback or verified Tailscale paths to llama.cpp. A compatible relay enforces the restriction on the final hop. This excludes OpenRouter and public backends. Run `relaypool private-only` to inspect the setting or `relaypool private-only off` to disable it.
+Enable **This device → Private inference** on Mac or run `relaypool private-only on` on Linux. New requests can use only loopback or verified Tailscale paths to compatible servers. A compatible relay enforces the restriction on the final hop. This excludes OpenRouter and public backends. Run `relaypool private-only` to inspect the setting or `relaypool private-only off` to disable it.
 
 For private inbound connections in WSL, [run Tailscale in the distro](linux.md#tailscale-runs-inside-linux). A Windows reverse proxy hides the original peer address from WSL. A private client can still use a verified Tailscale Serve URL with a WSL host in ordinary mode. Tailscale may use a direct connection or an encrypted relay. [Connection types](https://tailscale.com/docs/reference/connection-types)
 

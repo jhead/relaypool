@@ -7,7 +7,7 @@ if [ "$(uname -s)" != Linux ]; then
     exit 1
 fi
 if [ "$#" -eq 0 ]; then
-    echo "Usage: $0 --control https://YOUR-WORKER --name office [--llama-url http://127.0.0.1:8080/v1 [--model ID ... | --all-models] --advertise https://office.YOUR-TAILNET.ts.net --listen 127.0.0.1:11459]" >&2
+    echo "Usage: $0 --control https://YOUR-WORKER --name office [--url http://127.0.0.1:8080/v1 [--model ID ... | --all-models] --advertise https://office.YOUR-TAILNET.ts.net --listen 127.0.0.1:11459]" >&2
     exit 2
 fi
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
