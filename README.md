@@ -4,7 +4,7 @@
 </h1>
 
 <p align="center">
-  <strong>One OpenAI-compatible endpoint for your Mac, Linux GPUs, and OpenRouter.</strong>
+  <strong>One inference endpoint for all your GPUs.</strong>
 </p>
 
 <p align="center">
@@ -18,8 +18,6 @@
 </p>
 
 ## Why RelayPool?
-
-If your desktop GPU is busy, RelayPool can send the next request to your Mac. Your client keeps the same URL. Each request runs on a single backend.
 
 - **Balance concurrent requests.** Set limits per server and route new work to the least busy machine.
 - **Choose your fallback.** Try your own machines first, then OpenRouter with rate and spending limits.
@@ -58,7 +56,7 @@ systemctl --user enable --now relaypool.service
 
 ### Send a request
 
-Set your client's base URL to **`http://127.0.0.1:11458/v1`** and the model to **`auto`**. If your client requires a key, use `local` with the default settings.
+In your OpenAI-compatible client, set the base URL to **`http://127.0.0.1:11458/v1`** and the model to **`auto`**. If your client requires a key, use `local` with the default settings.
 
 ```sh
 curl http://127.0.0.1:11458/v1/chat/completions \
