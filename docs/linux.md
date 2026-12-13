@@ -109,6 +109,21 @@ relaypool resource remove FIRST_ID
 
 `relaypool pause` and `relaypool resume` control routing. Use `relaypool private-only on` to restrict inference to verified private routes. For teams, use `relaypool invite`, `relaypool join CODE`, `relaypool devices` and `relaypool revoke DEVICE_ID`.
 
+### Pause inference
+
+For gaming, run these commands on the GPU host. Use a name or an ID from `relaypool status`.
+
+```sh
+relaypool resource pause "RTX desktop"
+relaypool resource resume "RTX desktop"
+relaypool sharing pause
+relaypool sharing resume
+```
+
+A local resource pause blocks new local and team work for that resource. Pausing a remote entry skips it on this router only. A sharing pause blocks incoming team requests while keeping your own routing available. `relaypool pause` blocks all new routing on this device. `relaypool resume` keeps the individual pauses. Running requests finish, and the model server stays up.
+
+The equivalent top-level config fields are `"paused_resources": ["desktop"]` (IDs only) and `"sharing_paused": true`. The independent global pause persists in `paused.json`.
+
 ### Configure with JSON
 
 Export the full configuration, edit the copy, then apply it without restarting. This replaces the entire configuration, including pools. Keep existing resource IDs. To configure a stopped service, edit `~/.relaypool/config.json` before starting it. `RELAYPOOL_HOME` overrides the directory.

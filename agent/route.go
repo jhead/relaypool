@@ -134,6 +134,9 @@ func (a *Agent) candidatesLocked(pool, direct, exact string) ([]candidate, bool)
 			known = true
 			p.Model = actual
 		}
+		if p.Paused {
+			continue
+		}
 		if !p.Online {
 			if _, probed := a.health[p.ID]; !p.Local || probed {
 				continue
@@ -240,7 +243,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		}
 	}
 	a.mu.Lock()
-	if a.paused || direct != "" && !a.cfg.Contribute {
+	if a.paused || direct != "" && !a.acceptsPeerLocked(direct) {
 		a.mu.Unlock()
 		reject(w, 503, "routing is paused or contribution disabled")
 		return
@@ -326,7 +329,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 			// Probe hardware with a potentially stale full heartbeat before incurring cost.
 			c = hintedBusy
 		}
-		paused := a.paused || direct != "" && !a.cfg.Contribute
+		paused := a.paused || direct != "" && !a.acceptsPeerLocked(direct)
 		if a.snap.GrantMode == localGrantMode {
 			refreshed = true
 		}

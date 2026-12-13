@@ -28,20 +28,7 @@ func (a *Agent) checkResource(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.RLock()
 	private := a.cfg.PrivateOnly
-	var match Peer
-	matches := 0
-	// Local entries take precedence over the same resource in our team snapshot.
-	for _, p := range a.peersLocked() {
-		if p.ID == req.ID {
-			match = p
-			matches = 1
-			break
-		}
-		if strings.EqualFold(p.Name, req.ID) {
-			match = p
-			matches++
-		}
-	}
+	match, matches := a.lookupResourceLocked(req.ID)
 	base := match.BaseURL
 	if match.Local {
 		for _, b := range a.cfg.Resources {

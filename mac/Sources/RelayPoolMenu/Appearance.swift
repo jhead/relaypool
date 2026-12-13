@@ -135,7 +135,8 @@ struct ResourceStatus: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            StatusDot(color: resource?.online == true ? (resource?.full == true ? Ink.warning : Ink.teal) : .secondary)
+            StatusDot(color: resource?.isPaused == true ? Ink.warning :
+                      resource?.online == true ? (resource?.full == true ? Ink.warning : Ink.teal) : .secondary)
             Text(resource?.availability ?? "Offline").font(.callout)
         }.fixedSize().accessibilityElement(children: .combine)
     }

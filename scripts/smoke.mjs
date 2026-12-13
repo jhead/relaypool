@@ -322,6 +322,23 @@ async function main() {
   assert.equal(stale.status,403);
   const granted = await send(member.base_url+"/chat/completions",{...request,model:"desktop-model"},auth(member.token));
   assert.equal(granted.status,200);
+  // A client-side exclusion leaves the resource available to other routers.
+  await cli(client, "resource", "pause", remoteID);
+  assert.equal(JSON.parse(await infer()).choices[0].message.content, "mac-model");
+  const directChat = () => send(member.base_url+"/chat/completions",{...request,model:"desktop-model"},auth(member.token));
+  assert.equal((await directChat()).status,200);
+  await cli(client, "resource", "resume", remoteID);
+  // A host pause takes effect immediately, even with an unexpired ticket.
+  await cli(desk, "sharing", "pause");
+  assert.equal((await directChat()).status,503);
+  const localChat = () => send(desk.base+"/v1/chat/completions",{...request,model:"desktop-model"});
+  assert.equal((await localChat()).status,200);
+  await cli(desk, "resource", "pause", remoteID);
+  await cli(desk, "sharing", "resume");
+  assert.equal((await directChat()).status,503);
+  assert.equal((await localChat()).status,503);
+  await cli(desk, "resource", "resume", remoteID);
+  assert.equal((await directChat()).status,200);
   const pause = await send(client.base+"/admin/pause",{paused:true},auth(client.admin));
   assert.equal(pause.status,200);
   assert.equal((await send(client.base+"/v1/chat/completions",request)).status,503);

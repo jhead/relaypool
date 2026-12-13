@@ -42,6 +42,8 @@ final class Router: ObservableObject {
     private var refreshing = false
     var privateInference: Bool { config?.private_only ?? status?.private_only ?? false }
     var resources: [InventoryResource] { status?.resources ?? [] }
+    var canPauseSharing: Bool { status?.enrolled == true && config?.contribute == true && status?.sharing_paused != nil }
+    var sharingPaused: Bool { status?.sharing_paused == true || status?.paused == true }
     var teamResources: [InventoryResource] {
         resources.filter { !$0.local || config?.contribute == true }
     }
@@ -226,6 +228,15 @@ final class Router: ObservableObject {
 
     func pause(_ paused: Bool) async throws {
         _ = try await request("pause", method: "POST", body: JSONEncoder().encode(["paused": paused]))
+    }
+
+    func pauseResource(_ id: String, paused: Bool) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["scope": "resource", "paused": paused, "resource_id": id])
+        _ = try await request("pause", method: "POST", body: body)
+    }
+    func pauseSharing(_ paused: Bool) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["scope": "sharing", "paused": paused])
+        _ = try await request("pause", method: "POST", body: body)
     }
 
     // Edit against fresh configuration so changing one screen preserves unrelated settings.

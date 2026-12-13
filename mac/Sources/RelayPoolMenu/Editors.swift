@@ -89,6 +89,7 @@ struct DevicePage: View {
                     }
                 }
             }
+            if router.canPauseSharing { Panel { TeamSharingSwitch(router: router) } }
             Panel {
                 Toggle("Private inference", isOn: Binding(
                     get: { router.privateInference },
@@ -111,6 +112,9 @@ struct DevicePage: View {
                                     .foregroundStyle(Ink.teal).accessibilityHidden(true)
                                 Text(backend.name).font(.headline).lineLimit(2).help(backend.name)
                                 Spacer(minLength: 0)
+                                if let live = router.resources.first(where: { $0.id == backend.id }) {
+                                    ResourcePauseButton(router: router, resource: live)
+                                }
                                 Button("Edit") { editing = backend }
                                     .accessibilityLabel("Edit " + backend.name)
                                 Menu {
@@ -159,6 +163,7 @@ struct DevicePage: View {
                                 throw LocalError.message("Remove this resource from the pool “\(pool.name)” first.")
                             }
                             $0.resources.removeAll { $0.id == backend.id }
+                            $0.paused_resources?.removeAll { $0 == backend.id }
                         }
                     }
                 }
@@ -177,7 +182,7 @@ struct DevicePage: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(config.device_name).font(.headline).lineLimit(2).help(config.device_name)
-                Text(config.contribute ? "Teammates can use these resources while this Mac is online." : "Only clients of this Mac’s router can use these resources.")
+                Text(config.contribute ? (router.sharingPaused ? "Team sharing is paused." : "Team sharing is enabled.") : "Only clients of this Mac’s router can use these resources.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -493,7 +498,8 @@ struct PoolsPage: View {
                             }
                             Spacer(minLength: 4)
                             ResourceStatus(resource: resource)
-                        }.font(.callout).accessibilityElement(children: .combine)
+                            if let resource { ResourcePauseButton(router: router, resource: resource) }
+                        }.font(.callout).accessibilityElement(children: .contain)
                     }
                 }
             }
@@ -608,6 +614,7 @@ struct TeamPage: View {
                     }.font(.callout)
                 }
             }
+            if router.canPauseSharing { Panel { TeamSharingSwitch(router: router) } }
             let resources = router.teamResources
             if !resources.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {

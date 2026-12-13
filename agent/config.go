@@ -101,15 +101,17 @@ type Pool struct {
 	Members  []string `json:"members"`
 }
 type Config struct {
-	PrivateOnly    bool       `json:"private_only"`
-	ShareAnalytics bool       `json:"share_analytics"`
-	ControlURL     string     `json:"control_url"`
-	DeviceName     string     `json:"device_name"`
-	Contribute     bool       `json:"contribute"`
-	PeerListen     string     `json:"peer_listen"`
-	AdvertiseURL   string     `json:"advertise_url"`
-	Resources      []Resource `json:"resources"`
-	Pools          []Pool     `json:"pools"`
+	SharingPaused   bool       `json:"sharing_paused"`
+	PausedResources []string   `json:"paused_resources,omitempty"`
+	PrivateOnly     bool       `json:"private_only"`
+	ShareAnalytics  bool       `json:"share_analytics"`
+	ControlURL      string     `json:"control_url"`
+	DeviceName      string     `json:"device_name"`
+	Contribute      bool       `json:"contribute"`
+	PeerListen      string     `json:"peer_listen"`
+	AdvertiseURL    string     `json:"advertise_url"`
+	Resources       []Resource `json:"resources"`
+	Pools           []Pool     `json:"pools"`
 }
 type Team struct {
 	MembershipVersion int64  `json:"membership_version,omitempty"`
@@ -121,6 +123,7 @@ type Stats struct {
 	Resources int `json:"resources"`
 }
 type Peer struct {
+	Paused           bool     `json:"paused"`
 	PrivatePeer      bool     `json:"private_peer,omitempty"`
 	PrivateEligible  bool     `json:"private_eligible"`
 	TicketExpiresAt  int64    `json:"ticket_expires_at,omitempty"`
@@ -269,6 +272,9 @@ func (c Config) validate() error {
 		if _, _, e := net.SplitHostPort(c.PeerListen); e != nil {
 			return fmt.Errorf("peer_listen: %w", e)
 		}
+	}
+	if err := c.validatePauses(); err != nil {
+		return err
 	}
 	if len(c.Resources) > 64 || len(c.Pools) > 128 {
 		return errors.New("too many resources or pools")

@@ -248,7 +248,7 @@ func (a *Agent) heartbeatLocked(serving bool) heartbeatBody {
 			cfg.Kind = "llama"
 		}
 		body.Configured = append(body.Configured, cfg)
-		if serving && !a.paused && a.health[r.ID] && (!c.PrivateOnly || cfg.PrivatePeer) {
+		if serving && a.acceptsPeerLocked(r.ID) && a.health[r.ID] && (!c.PrivateOnly || cfg.PrivatePeer) {
 			if models := a.modelsLocked(r); len(models) > 0 {
 				live := cfg
 				live.Model = models[0]

@@ -12,6 +12,8 @@ struct InventoryResource: Codable, Identifiable {
         guard online else { return [] }
         return models ?? (model.isEmpty ? [] : [model])
     }
+    var paused: Bool?
+    var isPaused: Bool { paused == true }
     var online: Bool
     var device_name: String
     var local: Bool
@@ -26,6 +28,10 @@ struct InventoryResource: Codable, Identifiable {
     }
     var currentReservation: Double? { online ? reserved_usd : nil }
     func availabilityDetail(privateOnly: Bool) -> String? {
+        if isPaused {
+            if local, let in_flight, in_flight > 0 { return "Finishing \(in_flight) active \(in_flight == 1 ? "request" : "requests")." }
+            return local ? nil : "Skipped on this Mac only."
+        }
         if privateOnly && private_eligible == false {
             return detail.flatMap { $0.isEmpty ? nil : $0 } ?? "Excluded by private inference on this Mac."
         }
@@ -33,7 +39,7 @@ struct InventoryResource: Codable, Identifiable {
         return detail
     }
     var full: Bool { currentCapacity.map { $0.active >= $0.limit } ?? false }
-    var availability: String { !online ? "Offline" : full ? "Busy" : "Online" }
+    var availability: String { isPaused ? "Paused" : !online ? "Offline" : full ? "Busy" : "Online" }
     var symbol: String { kind == "openrouter" ? "cloud" : (local ? "laptopcomputer" : "desktopcomputer") }
 }
 struct Workload: Codable, Identifiable {
@@ -46,6 +52,7 @@ struct Workload: Codable, Identifiable {
 
 struct RouterStatus: Decodable {
     var paused: Bool
+    var sharing_paused: Bool?
     var private_only: Bool?
     var team: Team?
     var enrolled: Bool
@@ -130,6 +137,8 @@ struct RouterConfig: Codable {
     var control_url: String
     var device_name: String
     var contribute: Bool
+    var sharing_paused: Bool?
+    var paused_resources: [String]?
     var share_analytics: Bool
     var private_only: Bool?
     var peer_listen: String
@@ -137,12 +146,14 @@ struct RouterConfig: Codable {
     var resources: [Backend]
     var pools: [Pool]
 
-    enum CodingKeys: String, CodingKey { case control_url, device_name, contribute, share_analytics, private_only, peer_listen, advertise_url, resources, pools }
+    enum CodingKeys: String, CodingKey { case control_url, device_name, contribute, sharing_paused, paused_resources, share_analytics, private_only, peer_listen, advertise_url, resources, pools }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         control_url = try values.decodeIfPresent(String.self, forKey: .control_url) ?? ""
         device_name = try values.decodeIfPresent(String.self, forKey: .device_name) ?? ""
         contribute = try values.decodeIfPresent(Bool.self, forKey: .contribute) ?? false
+        sharing_paused = try values.decodeIfPresent(Bool.self, forKey: .sharing_paused)
+        paused_resources = try values.decodeIfPresent([String].self, forKey: .paused_resources)
         share_analytics = try values.decodeIfPresent(Bool.self, forKey: .share_analytics) ?? false
         private_only = try values.decodeIfPresent(Bool.self, forKey: .private_only)
         peer_listen = try values.decodeIfPresent(String.self, forKey: .peer_listen) ?? ""

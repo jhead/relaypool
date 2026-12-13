@@ -134,9 +134,15 @@ Latency is measured across routing attempts and response delivery. Time to first
 
 ## Administration
 
+[Pause controls](../docs/linux.md#pause-inference) use authenticated `POST /admin/pause`. Send `{"paused":true}` for all routing, `{"scope":"sharing","paused":true}` for incoming team requests, or `{"scope":"resource","resource_id":"desktop","paused":true}` for one resource. Use `false` to resume each independently. A paused host rejects new peer requests immediately, including requests with unexpired grants.
+
 ```sh
 ./relaypool status
 ./relaypool config
+./relaypool resource pause RESOURCE_ID_OR_NAME
+./relaypool resource resume RESOURCE_ID_OR_NAME
+./relaypool sharing pause
+./relaypool sharing resume
 ./relaypool pause
 ./relaypool resume
 ./relaypool invite

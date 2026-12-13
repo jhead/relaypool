@@ -207,23 +207,9 @@ func (a *Agent) adminHTTP(w http.ResponseWriter, r *http.Request) {
 			e = a.setConfig(c)
 		}
 	case "POST /admin/pause":
-		var v struct {
-			Paused *bool `json:"paused"`
-		}
-		if e = decode(w, r, &v); e == nil {
-			if v.Paused == nil {
-				e = errors.New("paused required")
-			} else {
-				a.edit.Lock()
-				e = saveData(a.dir, "paused.json", *v.Paused)
-				if e == nil {
-					a.mu.Lock()
-					a.paused = *v.Paused
-					a.mu.Unlock()
-					a.signal()
-				}
-				a.edit.Unlock()
-			}
+		var change pauseChange
+		if e = decode(w, r, &change); e == nil {
+			e = a.setPause(change)
 		}
 	case "POST /admin/enroll/start":
 		var v enrollment
@@ -292,7 +278,7 @@ func (a *Agent) peerHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.RLock()
-	allowed := a.cfg.Contribute && !a.paused
+	allowed := a.acceptsPeerLocked(parts[1])
 	a.mu.RUnlock()
 	if !allowed {
 		reject(w, 503, "contribution unavailable")

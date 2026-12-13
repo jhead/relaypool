@@ -176,6 +176,7 @@ func editRunningConfig(dir string, args []string) error {
 				}
 			}
 			c.Resources = slices.Delete(c.Resources, i, i+1)
+			c.PausedResources = slices.DeleteFunc(c.PausedResources, func(v string) bool { return v == id })
 		case "pool set":
 			if len(args) < 5 {
 				return errors.New(usage)

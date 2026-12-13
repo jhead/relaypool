@@ -118,7 +118,6 @@ private struct EndpointCard: View {
     @ObservedObject var router: Router
     let scrollTo: (OverviewSection) -> Void
     @State private var copied = false
-    private var paused: Bool { router.status?.paused == true }
     private var activeCount: Int { router.workloads.filter { ["active", "running"].contains($0.status) }.count }
 
     var body: some View {
@@ -128,14 +127,7 @@ private struct EndpointCard: View {
                     Label(router.privateInference ? "Private inference" : "Local inference endpoint", systemImage: router.privateInference ? "lock" : "terminal")
                         .font(.headline)
                     Spacer()
-                    Button {
-                        let next = !paused
-                        router.act { try await router.pause(next) }
-                    } label: {
-                        Label(paused ? "Resume" : "Pause", systemImage: paused ? "play.fill" : "pause.fill")
-                    }
-                    .controlSize(.small).disabled(router.busy)
-                    .help(paused ? "Resume routing requests" : "Pause routing requests")
+                    PauseAllButton(router: router)
                 }
                 HStack(spacing: 10) {
                     Text(router.endpoint)
@@ -204,7 +196,11 @@ struct Overview: View {
             Label(issue, systemImage: "icloud.slash").font(.callout).foregroundStyle(Ink.warning).textSelection(.enabled)
         }
         VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(title: "Resources", count: router.resources.count)
+            HStack {
+                SectionTitle(title: "Resources", count: router.resources.count)
+                Spacer()
+                TeamSharingSwitch(router: router, compact: true).fixedSize()
+            }
             Panel {
                 if router.resources.isEmpty {
                     EmptyMessage(icon: "cpu", title: "No resources connected", message: router.status?.enrolled == true
@@ -282,7 +278,10 @@ struct ResourceInventory: View {
                 }
                 Spacer(minLength: 3)
                 VStack(alignment: .trailing, spacing: 5) {
-                    ResourceStatus(resource: resource)
+                    HStack(spacing: 5) {
+                        ResourceStatus(resource: resource)
+                        ResourcePauseButton(router: router, resource: resource)
+                    }
                     Capacity(resource: resource)
                     CheckConnectionButton(router: router, resourceID: resource.id, name: resource.name)
                 }.fixedSize(horizontal: true, vertical: false)

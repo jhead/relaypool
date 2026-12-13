@@ -70,8 +70,29 @@ final class RouterTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(router.config).contribute)
         let presets = try await router.discoverLocal()
         XCTAssertEqual(presets.map(\.engine), ["ollama", "lmstudio", "llama.cpp"])
+        var pauseFixture = Backend()
+        pauseFixture.name = "Pause fixture"
+        pauseFixture.base_url = "http://127.0.0.1:1/v1"
+        pauseFixture.setModels(["chat"])
+        try await router.edit { $0.resources = [pauseFixture] }
+        try await router.pauseResource(pauseFixture.id, paused: true)
+        try await router.pauseSharing(true)
         try await router.pause(true)
         try await router.edit { $0.device_name = "Isolated Mac integration test" }
+        await router.refresh()
+        XCTAssertEqual(router.config?.paused_resources, [pauseFixture.id])
+        XCTAssertEqual(router.resources.first?.availability, "Paused")
+        XCTAssertEqual(router.status?.sharing_paused, true)
+        try await router.pause(false)
+        await router.refresh()
+        XCTAssertTrue(router.sharingPaused)
+        XCTAssertTrue(router.resources.first?.isPaused == true)
+        try await router.pauseSharing(false)
+        try await router.pauseResource(pauseFixture.id, paused: false)
+        await router.refresh()
+        XCTAssertFalse(router.sharingPaused)
+        XCTAssertEqual(router.resources.first?.isPaused, false)
+        try await router.pause(true)
         await router.refresh()
         XCTAssertEqual(router.status?.paused, true)
         var post = URLRequest(url: URL(string: status.endpoint + "/chat/completions")!)
@@ -106,6 +127,40 @@ final class RouterTests: XCTestCase {
         XCTAssertTrue(connection.reachable, connection.detail)
         XCTAssertEqual(connection.transport, "Loopback")
         XCTAssertNotNil(connection.checkedDate)
+    }
+
+    @MainActor
+    func testSharingAndTrayResources() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home); FixtureProtocol.handler = nil }
+        try Data("fixture-token".utf8).write(to: home.appendingPathComponent("admin.token"))
+        let settings = URLSessionConfiguration.ephemeral
+        settings.protocolClasses = [FixtureProtocol.self]
+        let router = Router(homeOverride: home, customSession: URLSession(configuration: settings))
+        let config = Data(configJSON.replacingOccurrences(of: #""contribute":false"#, with: #""contribute":true"#).utf8)
+        let status = Data(statusJSON
+            .replacingOccurrences(of: #""enrolled":true"#, with: #""enrolled":true,"sharing_paused":false"#)
+            .replacingOccurrences(of: #""online":true"#, with: #""online":true,"paused":false"#)
+            .replacingOccurrences(of: #""online":false"#, with: #""online":false,"paused":true"#).utf8)
+        FixtureProtocol.handler = { $0.url?.path == "/admin/status" ? status : config }
+        await router.refresh()
+        XCTAssertTrue(router.canPauseSharing)
+        XCTAssertFalse(router.sharingPaused)
+        XCTAssertEqual(router.resources.last?.availability, "Paused")
+        XCTAssertEqual(router.resources.last?.availabilityDetail(privateOnly: false), "Skipped on this Mac only.")
+        if let path = ProcessInfo.processInfo.environment["RELAYPOOL_RENDER_TRAY"] {
+            _ = NSApplication.shared
+            let view = NSHostingView(rootView: Tray(router: router, open: { _ in }).background(Ink.card))
+            let rect = CGRect(origin: .zero, size: view.fittingSize)
+            view.frame = rect
+            let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = view
+            view.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
+            view.cacheDisplay(in: rect, to: bitmap)
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
+        }
     }
 
     @MainActor

@@ -204,6 +204,14 @@ func (a *Agent) peersLocked() []Peer {
 		}
 		peers = append(peers, r)
 	}
+	for i := range peers {
+		p := &peers[i]
+		p.Paused = a.cfg.resourcePaused(p.ID)
+		if p.Paused {
+			p.Online = false
+			p.Models = []string{}
+		}
+	}
 	return peers
 }
 func safePeer(control string, p Peer) bool {
@@ -246,7 +254,7 @@ func (a *Agent) status() map[string]any {
 			}
 		}
 	}
-	return map[string]any{"private_only": a.cfg.PrivateOnly, "paused": a.paused, "team": a.snap.Team, "enrolled": a.ident.Token != "" && a.ident.URL == a.cfg.ControlURL, "endpoint": "http://" + a.listen + "/v1", "resources": peers, "stats": a.snap.Stats, "workloads": work, "cloud_error": a.cloudErr, "usage": map[string]int{"requests_last_minute": hits}}
+	return map[string]any{"private_only": a.cfg.PrivateOnly, "paused": a.paused, "sharing_paused": a.cfg.SharingPaused, "team": a.snap.Team, "enrolled": a.ident.Token != "" && a.ident.URL == a.cfg.ControlURL, "endpoint": "http://" + a.listen + "/v1", "resources": peers, "stats": a.snap.Stats, "workloads": work, "cloud_error": a.cloudErr, "usage": map[string]int{"requests_last_minute": hits}}
 }
 func openPeer(c Config) (*http.Server, net.Listener, error) {
 	if !c.Contribute {

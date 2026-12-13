@@ -9,13 +9,22 @@ Open RelayPool.app on macOS 14 or newer. The three-node icon in the menu bar ope
 3. To contribute, open **Sharing settings**, turn on team contribution, bind to your Tailscale IP and port (for example `100.64.0.10:11459`), and enter the corresponding base address (`http://100.64.0.10:11459`). With contribution disabled, this Mac can still consume team resources and route to its own local backends.
 4. Set the resource’s **Simultaneous request limit** to match the number of parallel slots on the inference server. Start with one slot per local server and raise it when your model fits and the backend supports it. All models selected on a resource share its slots, request-rate limit, credential and spending ceiling. The defaults are one slot for compatible servers and four for OpenRouter. The resource list shows occupied slots and distinguishes a busy backend from an offline device.
 5. Create a **Routing pool** to pick members, order fallback, or distribute concurrent requests with **Least busy first**. When a member is full, the router tries another eligible member. If the entire pool is busy, the client receives HTTP 429 and a retry interval. Use the pool name as the inference model to pick the first available selected model from an eligible resource. To request an exact model, use `pool:<pool-name>:<model-id>`, for example `pool:auto:qwen/qwen3-32b`. In **Overview**, click the model name under a backend and copy an exact selector for the built-in `auto` pool.
-6. Copy the inference URL from the tray or dashboard into your OpenAI-compatible chat client. **Pause** suspends new requests. **Team** can generate or redeem an invite.
+6. Copy the inference URL from the tray or dashboard into your OpenAI-compatible chat client. **Team** can generate or redeem an invite.
 
 When you add a resource on this Mac, its router connects to the backend. If you share that resource, teammates reach it through this Mac, including when the backend is a Tailscale server or OpenRouter. To keep a desktop’s model server available while your Mac sleeps, configure and share it from the desktop’s RelayPool service. Each resource in Overview shows the device that routes its requests.
 
 **Check connection** on a resource tests the path from this Mac. For a Tailscale endpoint the result identifies the path when available. Enable **Private inference** on **This device** to restrict new inference to loopback or verified Tailscale routes. Team grants renew in the background and expire within five minutes. [Private inference and WSL setup](../docs/teams.md#tailscale-and-private-inference)
 
 <img src="catalog.png" width="440" alt="Resource catalog with detected servers, an already configured server and hosted options">
+
+## Free up a GPU
+
+In the menu bar or **Overview**, use the pause icon beside a resource. Pause a local GPU to stop new requests to it from this Mac and your team, while other servers can still serve requests. Pausing a remote resource skips it on this Mac only. To free a Windows desktop GPU for gaming, [pause it on WSL](../docs/linux.md#pause-inference) if that’s where its router runs.
+
+- **Share with team** appears when this Mac is enrolled and configured to share. Turn it off to block incoming team requests while continuing to use the local endpoint.
+- **Pause all** stops new local and team requests through this Mac. **Resume all** preserves your individual resource and sharing choices.
+
+Active requests finish normally. These settings survive restarting RelayPool. Pausing does not unload models, stop the inference server, or block direct access outside RelayPool.
 
 ## Analyze inference traffic
 

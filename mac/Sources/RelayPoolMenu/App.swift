@@ -82,16 +82,7 @@ struct Tray: View {
                     }
                 }
                 Spacer()
-                if let status = router.status {
-                    Button {
-                        router.act { try await router.pause(!status.paused) }
-                    } label: {
-                        Label(status.paused ? "Resume" : "Pause", systemImage: status.paused ? "play.fill" : "pause.fill")
-                    }
-                    .controlSize(.small)
-                    .disabled(router.busy)
-                    .help(status.paused ? "Resume routing new requests" : "Pause routing new requests")
-                }
+                if router.status != nil { PauseAllButton(router: router) }
             }
             .padding(.bottom, 12)
 
@@ -132,6 +123,13 @@ struct Tray: View {
                 .padding(.vertical, 10)
             } else {
                 Text(router.connection).font(.callout).foregroundStyle(.secondary).padding(.bottom, 10)
+            }
+            if !router.resources.isEmpty || router.canPauseSharing {
+                Divider()
+                VStack(spacing: 6) {
+                    TrayResources(router: router)
+                    TeamSharingSwitch(router: router, compact: true)
+                }.padding(.vertical, 8)
             }
             Divider()
             KeepAwakeControls(wake: router.wake, compact: true).padding(.vertical, 12)

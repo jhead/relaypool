@@ -28,6 +28,8 @@ const usage = `RelayPool — local inference router
        [--resource-name NAME] [--model ID ... | --all-models] [--api-key-env NAME]
        [--max-concurrent N] [--rpm N] [--monthly-usd USD]
   relaypool resource remove ID
+  relaypool resource pause|resume ID_OR_NAME
+  relaypool sharing pause|resume
   relaypool pool set NAME least_busy|ordered RESOURCE_ID ...
   relaypool pool remove NAME
   relaypool config apply FILE|-
@@ -65,7 +67,15 @@ func execute(args []string) error {
 		return discoverLocalCommand(dir, args[1:])
 	case "analytics":
 		return analyticsCommand(dir, args[1:])
+	case "sharing":
+		if len(args) != 2 || (args[1] != "pause" && args[1] != "resume") {
+			return errors.New("usage: relaypool sharing pause|resume")
+		}
+		return adminRequest(dir, "POST", "/admin/pause", map[string]any{"scope": "sharing", "paused": args[1] == "pause"}, nil)
 	case "resource", "pool":
+		if args[0] == "resource" && len(args) == 3 && (args[1] == "pause" || args[1] == "resume") {
+			return adminRequest(dir, "POST", "/admin/pause", map[string]any{"scope": "resource", "resource_id": args[2], "paused": args[1] == "pause"}, nil)
+		}
 		return editRunningConfig(dir, args)
 	case "config":
 		if len(args) > 1 {
