@@ -24,6 +24,8 @@ const usage = `RelayPool — local inference router
        [--detect | --engine ollama|lmstudio|llama.cpp | --url URL | --openrouter]
        [--model ID ... | --all-models] [--api-key-env NAME] [--advertise URL --listen HOST:PORT]
   relaypool discover [--all]
+  relaypool harness list [--model ID]
+  relaypool harness show|add|remove codex|claude|opencode|hermes [--model ID]
   relaypool resource set (--detect | --engine ENGINE | --url URL | --openrouter)
        [--resource-name NAME] [--model ID ... | --all-models] [--api-key-env NAME]
        [--max-concurrent N] [--rpm N] [--monthly-usd USD]
@@ -63,6 +65,8 @@ func execute(args []string) error {
 		return e
 	}
 	switch args[0] {
+	case "harness":
+		return harnessCommand(dir, args[1:])
 	case "discover":
 		return discoverLocalCommand(dir, args[1:])
 	case "analytics":

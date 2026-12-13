@@ -75,6 +75,10 @@ relaypool status
 
 Use `systemctl --user status relaypool` to check the service and `journalctl --user -u relaypool -f` to follow its logs. To keep the user service running after logout, use `sudo loginctl enable-linger "$USER"`. Windows must still start the WSL distro. Without a user service manager, run `relaypool serve` in a terminal.
 
+## Connect a coding client
+
+Use `relaypool harness list` to inspect available configurations. [Set up Codex, Claude Code, OpenCode or Hermes](clients.md) in the environment where you run that client. WSL and Windows have separate home directories.
+
 ## Manage the running router
 
 The following commands use the authenticated local service. For local-only use, [start the service](#run-the-service) without enrolling. Choose one or more examples, replacing model names with the IDs your server returns.

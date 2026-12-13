@@ -61,6 +61,8 @@ systemctl --user enable --now relaypool.service
 
 ### Send a request
 
+Using Codex, Claude Code, OpenCode or Hermes? [Connect your client](docs/clients.md) from **Overview** or the CLI.
+
 In your OpenAI-compatible client, set the base URL to **`http://127.0.0.1:11458/v1`** and the model to **`auto`**. If your client requires a key, use `local` with the default settings.
 
 ```sh

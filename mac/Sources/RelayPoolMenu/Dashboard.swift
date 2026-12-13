@@ -215,6 +215,7 @@ struct Overview: View {
                 }
             }
         }.id(OverviewSection.resources)
+        HarnessPanel(router: router)
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle(title: "Workloads")
             Panel {

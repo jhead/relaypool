@@ -75,6 +75,8 @@ func (a *Agent) localHTTP(w http.ResponseWriter, r *http.Request) {
 		models := a.modelListLocked()
 		a.mu.RUnlock()
 		send(w, 200, map[string]any{"object": "list", "data": models})
+	case "POST /v1/responses", "POST /v1/messages":
+		a.compatible(w, r)
 	case "POST /v1/chat/completions":
 		a.route(w, r, "", false)
 	default:

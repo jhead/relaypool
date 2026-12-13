@@ -17,6 +17,10 @@ When you add a resource on this Mac, its router connects to the backend. If you 
 
 <img src="catalog.png" width="440" alt="Resource catalog with detected servers, an already configured server and hosted options">
 
+## Connect a coding client
+
+Open **Overview → Connect a client**. Choose Codex, Claude Code, OpenCode or Hermes. Select a pool or model to preview its configuration. Use **Copy config** for manual setup, or add a profile or provider when available. Start a fresh session with **Copy command**. [Configuration files and safe removal](../docs/clients.md)
+
 ## Free up a GPU
 
 In the menu bar or **Overview**, use the pause icon beside a resource. Pause a local GPU to stop new requests to it from this Mac and your team, while other servers can still serve requests. Pausing a remote resource skips it on this Mac only. To free a Windows desktop GPU for gaming, [pause it on WSL](../docs/linux.md#pause-inference) if that’s where its router runs.

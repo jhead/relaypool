@@ -2,7 +2,11 @@ module relaypool.local/agent
 
 go 1.23.1
 
-require tailscale.com v1.80.3
+require (
+	github.com/tailscale/hujson v0.0.0-20221223112325-20486734a56a
+	gopkg.in/yaml.v3 v3.0.1
+	tailscale.com v1.80.3
+)
 
 require (
 	filippo.io/edwards25519 v1.1.0 // indirect
