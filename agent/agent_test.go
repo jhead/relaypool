@@ -253,9 +253,6 @@ func TestOpenRouterCreditGate(t *testing.T) {
 		{`{"limit":5,"limit_remaining":1,"limit_reset":null}`, true},
 		{`{"limit":5,"limit_remaining":2,"limit_reset":"monthly","include_byok_in_limit":true}`, true}} {
 		a.jsonClient.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Path == "/api/v1/models/test/model/endpoints" {
-				return respond(200, `{"data":{"id":"test/model","endpoints":[{"tag":"provider","context_length":8192,"pricing":{"prompt":"0.000001","completion":"0.000002","discount":0},"supported_parameters":["max_tokens"]}]}}`), nil
-			}
 			if req.URL.String() != "https://openrouter.ai/api/v1/key" || bearer(req) != "key" {
 				t.Error("invalid cap lookup")
 			}
@@ -348,76 +345,5 @@ func testSSECancellation(t *testing.T, private bool) {
 	}
 	if a.occupancy[gpu("a").slotKey()] != 0 {
 		t.Fatal("stream retained its slot after cancellation")
-	}
-}
-func TestConservativeSpendSurvivesRestart(t *testing.T) {
-	t.Setenv("RELAYPOOL_LISTEN", "")
-	dir := t.TempDir()
-	a, e := openAgent(dir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	r := gpu("or-resource")
-	r.MonthlyUSD = .010
-	var wg sync.WaitGroup
-	var accepted atomic.Int32
-	for i := 0; i < 12; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, err := a.reserveSpend(r, "same-key", 6000, keyCredit{remaining: 10000}); err == nil {
-				accepted.Add(1)
-			}
-		}()
-	}
-	wg.Wait()
-	if accepted.Load() != 1 {
-		t.Fatal(accepted.Load())
-	}
-	a.Close()
-	a, e = openAgent(dir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer a.Close()
-	if _, err := a.reserveSpend(r, "rotated", 5000, keyCredit{remaining: 10000}); err == nil {
-		t.Fatal("key rotation bypassed resource ceiling")
-	}
-	r.ID = "second-resource"
-	if _, err := a.reserveSpend(r, "same-key", 5000, keyCredit{remaining: 10000}); err == nil {
-		t.Fatal("new resource bypassed key ceiling")
-	}
-	if _, err := a.reserveSpend(r, "same-key", 4000, keyCredit{remaining: 10000}); err != nil {
-		t.Fatal("exact cap rejected")
-	}
-}
-func TestQuotesRejectUnboundedBilling(t *testing.T) {
-	o := offer{Tag: "example", Context: 8192, MaxOutput: 4096, Parameters: []string{"max_tokens"}, Pricing: map[string]json.RawMessage{"prompt": json.RawMessage(`"0.000001"`), "completion": json.RawMessage(`"0.000002"`)}}
-	q, ok := quoteEndpoint(o, 1024, 0)
-	if !ok || q.Amount != 8192+2048 {
-		t.Fatalf("wrong upper bound: %+v", q)
-	}
-	o.Pricing["tiered"] = json.RawMessage(`[{"price":"1"}]`)
-	if _, ok := quoteEndpoint(o, 1024, 0); ok {
-		t.Fatal("accepted unknown tariff")
-	}
-	delete(o.Pricing, "tiered")
-	o.Pricing["request"] = json.RawMessage(`"0.0001"`)
-	if _, ok := quoteEndpoint(o, 1024, 0); ok {
-		t.Fatal("accepted per-request surcharge")
-	}
-}
-func TestRealisticProviderPriceShape(t *testing.T) {
-	var o offer
-	if e := json.Unmarshal([]byte(`{"tag":"deepinfra/fp8/flex","context_length":40960,"pricing":{"prompt":"0.000000064","completion":"0.000000224","discount":0},"max_completion_tokens":16384,"supported_parameters":["reasoning","max_tokens"]}`), &o); e != nil {
-		t.Fatal(e)
-	}
-	q, ok := quoteEndpoint(o, 1024, 0)
-	if !ok || q.Amount != 2851 {
-		t.Fatalf("unexpected catalog quote %+v", q)
-	}
-	n, ok := price(json.RawMessage(`"0.00000000000100000001"`))
-	if !ok || n != 2 {
-		t.Fatalf("rounded price down: %d", n)
 	}
 }

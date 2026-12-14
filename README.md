@@ -23,7 +23,7 @@ Combine desktop GPUs, Apple silicon Macs, and hosted models behind one OpenAI-co
 
 - **Balance requests** across machines as their slots fill up.
 - **Discover local models** in Ollama, LM Studio, and llama.cpp.
-- **Choose your fallback** with ordered pools and spending limits for OpenRouter.
+- **Choose your fallback** with ordered pools and a capped OpenRouter key.
 - **Share compute** over Tailscale while provider keys stay on their host.
 - **Trace requests** with per-model latency, usage, and opt-in team reports.
 

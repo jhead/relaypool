@@ -149,18 +149,14 @@ func TestContributorRejectsUnselectedModel(t *testing.T) {
 		}
 	}
 }
-func TestOpenRouterQuotesAndRecordsChosenModel(t *testing.T) {
+func TestOpenRouterForwardsAndRecordsChosenModel(t *testing.T) {
 	a := testAgent(t)
 	t.Setenv("RELAYPOOL_TEST_MULTI", "secret")
 	a.cfg.Resources = []Resource{{ID: "or", Name: "OR", Kind: "openrouter", BaseURL: "https://openrouter.ai/api/v1", Model: "qwen/small", Models: []string{"qwen/small", "qwen/large"}, KeyEnv: "RELAYPOOL_TEST_MULTI", RPM: 10, MonthlyUSD: 1}}
-	var priced bool
 	a.jsonClient.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/api/v1/key":
 			return respond(200, `{"data":{"limit":1,"limit_remaining":1,"limit_reset":"monthly","include_byok_in_limit":false}}`), nil
-		case "/api/v1/models/qwen/large/endpoints":
-			priced = true
-			return respond(200, `{"data":{"id":"qwen/large","endpoints":[{"tag":"provider","context_length":8192,"pricing":{"prompt":"0.000001","completion":"0.000002"},"supported_parameters":["max_tokens"]}]}}`), nil
 		default:
 			t.Fatal(r.URL.Path)
 			return nil, nil
@@ -169,8 +165,8 @@ func TestOpenRouterQuotesAndRecordsChosenModel(t *testing.T) {
 	a.client.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
 		var b struct{ Model string }
 		json.NewDecoder(req.Body).Decode(&b)
-		if b.Model != "qwen/large" || !priced {
-			t.Fatal("backend model did not match pricing")
+		if b.Model != "qwen/large" {
+			t.Fatal("wrong OpenRouter model")
 		}
 		return respond(200, `{"choices":[]}`), nil
 	})

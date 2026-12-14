@@ -19,7 +19,7 @@ struct InventoryResource: Codable, Identifiable {
     var local: Bool
     var private_eligible: Bool?
     var detail: String?
-    var reserved_usd: Double?
+    var key_limit_usd: Double?
     var key_used_usd: Double?
     var max_concurrent: Int?
     var in_flight: Int?
@@ -27,7 +27,6 @@ struct InventoryResource: Codable, Identifiable {
         guard online, let max_concurrent, max_concurrent > 0, let in_flight else { return nil }
         return (in_flight, max_concurrent)
     }
-    var currentReservation: Double? { online ? reserved_usd : nil }
     func availabilityDetail(privateOnly: Bool) -> String? {
         if isPaused {
             if local, let in_flight, in_flight > 0 { return "Finishing \(in_flight) active \(in_flight == 1 ? "request" : "requests")." }

@@ -114,21 +114,19 @@ func copyText(_ text: String) {
     NSPasteboard.general.setString(text, forType: .string)
 }
 
-struct SpendReservation: View {
-    let used: Double?
-    let reserved: Double?
-    let ceiling: Double?
+struct OpenRouterUsage: View {
+    let used: Double
+    let limit: Double
+
     private func usd(_ value: Double) -> String {
         value.formatted(.currency(code: "USD").precision(.fractionLength(2...6)))
     }
+
     var body: some View {
-        let spent = used.map { usd($0) + " used on key" }
-        let held = reserved.flatMap { $0 > 0 ? usd($0) + " pending" : nil }
-        let limit = ceiling.map { usd($0) + " local ceiling" }
-        Text([spent, held, limit].compactMap { $0 }.joined(separator: " · "))
+        Text("\(usd(used)) of \(usd(limit)) used on key")
             .font(.caption.monospacedDigit())
-            .foregroundStyle((reserved ?? 0) + (used ?? 0) >= (ceiling ?? .infinity) ? Ink.warning : .secondary)
-            .help("OpenRouter reports usage against the key’s current limit. Pending estimates cover active requests and charges awaiting confirmation.")
+            .foregroundStyle(used >= limit ? Ink.warning : .secondary)
+            .help("OpenRouter reports usage against the key’s monthly or lifetime limit. Active requests may take time to appear.")
     }
 }
 

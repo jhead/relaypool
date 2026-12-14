@@ -142,7 +142,7 @@ func (a *Agent) candidatesLocked(pool, direct, exact string) ([]candidate, bool)
 				continue
 			}
 		}
-		r.Model = p.Model // price lookup and inference must always use the same exact ID.
+		r.Model = p.Model
 		ordered = append(ordered, candidate{p, r})
 	}
 	if strategy == "least_busy" {
@@ -266,6 +266,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 	refreshed := false
 	tried := map[string]bool{}
 	capacityLimited := false
+	// Older team hosts can still report a local reservation denial.
 	budgetLimited := false
 	var providerError json.RawMessage
 	code, reason := 503, "no online resource in this pool"
@@ -378,7 +379,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 			_ = a.refreshSnapshot(ctx)
 			continue
 		}
-		if incoming.images > 0 && c.backend.Kind != "openrouter" {
+		if incoming.hasImage && c.backend.Kind != "openrouter" {
 			reject(w, 400, "shared image input requires an OpenRouter resource")
 			return
 		}
@@ -391,7 +392,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 				result = trace.cancel(499)
 				return
 			}
-			budgetLimited = errors.Is(e, errBudget)
+			budgetLimited = false
 			trace.endAttempt(st, attemptReason(st))
 			reason = e.Error()
 			code = st
@@ -423,15 +424,13 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 			trace.endAttempt(code, reasonClass)
 			reason = fmt.Sprintf("%s returned HTTP %d", c.peer.Name, code)
 			if budgetLimited {
-				reason = errBudget.Error()
+				reason = c.peer.Name + " reached its local RelayPool budget limit"
 			}
 			resp.Body.Close()
-			a.settleSpend(resp.hold, nil)
 			continue
 		}
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 			resp.Body.Close()
-			a.settleSpend(resp.hold, nil)
 			trace.endAttempt(502, "upstream")
 			reject(w, 502, "upstream redirect refused")
 			return
@@ -451,7 +450,6 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		controller := http.NewResponseController(w)
 		controller.Flush()
 		copied := copyStream(w, controller, observed)
-		a.settleSpend(resp.hold, trace.event.Cost)
 		result = trace.complete(resp.StatusCode, copied, ctx.Err())
 		resp.Body.Close()
 		return
@@ -517,12 +515,7 @@ func copyStream(w http.ResponseWriter, c *http.ResponseController, src *usageRea
 	}
 }
 
-type attemptResponse struct {
-	*http.Response
-	hold string
-}
-
-func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c candidate, strict bool) (*attemptResponse, bool, int, error) {
+func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c candidate, strict bool) (*http.Response, bool, int, error) {
 	client := a.client
 	path := "/chat/completions"
 	if strict {
@@ -537,14 +530,12 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 			path = "/private/chat/completions"
 		}
 	}
-	// Candidate-specific provider constraints must never carry into a fallback.
+	// Keep per-backend request translations isolated across fallback attempts.
 	outgoing := make(map[string]json.RawMessage, len(body)+2)
 	for k, v := range body {
 		outgoing[k] = v
 	}
 	body = outgoing
-	var q priceQuote
-	var credit keyCredit
 	base, key := c.peer.BaseURL, c.peer.Token
 	if c.peer.Local {
 		if string(body["stream"]) == "true" {
@@ -568,20 +559,15 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 			if e := rules.validate(body); e != nil {
 				return nil, true, 400, e
 			}
-			var e error
-			credit, e = a.verifyCredit(ctx, r, key)
-			if e != nil {
-				return nil, true, 429, e
+			if err := a.verifyCredit(ctx, r, key); err != nil {
+				return nil, true, 429, err
 			}
-			q, e = a.quote(ctx, r, key, body, rules.images)
-			if e != nil {
-				var invalid outputLimitError
-				if errors.As(e, &invalid) {
-					return nil, true, 400, e
-				}
-				return nil, true, 429, e
+			// Only adapt the effort spelling on the final hop. OpenRouter chooses
+			// its providers and defaults, including the output limit when omitted.
+			if effort := body["reasoning_effort"]; effort != nil {
+				body["reasoning"], _ = json.Marshal(map[string]json.RawMessage{"effort": effort})
+				delete(body, "reasoning_effort")
 			}
-			q.apply(body)
 		}
 		if e := a.reserve(r, key); e != nil {
 			return nil, true, 429, e
@@ -605,27 +591,15 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	var hold string
-	if c.peer.Local && c.backend.Kind == "openrouter" {
-		hold, e = a.reserveSpend(c.backend, key, q.Amount, credit)
-		if e != nil {
-			return nil, true, 429, e
-		}
-	}
 	resp, e := client.Do(req)
 	if e != nil {
 		var op *net.OpError
 		if errors.As(e, &op) && op.Op == "dial" {
-			a.settleSpend(hold, new(float64))
 			return nil, true, 503, fmt.Errorf("%s is unreachable", c.peer.Name)
 		}
-		a.settleSpend(hold, nil)
+
 		// Delivery may have succeeded. Never replay an ambiguous transport failure.
 		return nil, false, 502, errors.New("upstream connection interrupted")
 	}
-	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-		a.settleSpend(hold, new(float64))
-		hold = ""
-	}
-	return &attemptResponse{resp, hold}, false, 0, nil
+	return resp, false, 0, nil
 }

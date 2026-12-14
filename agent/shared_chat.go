@@ -14,7 +14,7 @@ import (
 // OpenRouter destination may receive these parts on shared routes.
 type chatRules struct {
 	openRouter bool
-	images     int64
+	hasImage   bool
 }
 
 func validateSharedChat(b map[string]json.RawMessage) error {
@@ -212,7 +212,7 @@ func (rules *chatRules) checkChatMessage(raw json.RawMessage) error {
 			if err != nil || obj["text"] != nil || !imageSource(chatString(img["url"])) {
 				return errors.New("expected an HTTP(S) image URL or base64 image data URL")
 			}
-			rules.images++
+			rules.hasImage = true
 		default:
 			return errors.New("unsupported shared message content part")
 		}

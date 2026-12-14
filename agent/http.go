@@ -13,7 +13,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"time"
 )
 
 func send(w http.ResponseWriter, status int, v any) {
@@ -320,10 +319,14 @@ func (a *Agent) peerHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	a.route(w, r, parts[1], privatePath)
 }
-func (a *Agent) verifyCredit(ctx context.Context, r Resource, key string) (keyCredit, error) {
-	checked := time.Now().UTC()
+
+// This snapshot is for the local status display only. Always check the
+// provider's current key limit and allowance again before dispatch.
+type keyCredit struct{ used, limit float64 }
+
+func (a *Agent) verifyCredit(ctx context.Context, r Resource, key string) error {
 	if key == "" {
-		return keyCredit{}, errors.New("OpenRouter key environment variable is unset")
+		return errors.New("OpenRouter key environment variable is unset")
 	}
 	var v struct {
 		Data struct {
@@ -334,21 +337,24 @@ func (a *Agent) verifyCredit(ctx context.Context, r Resource, key string) (keyCr
 	}
 	// Never share provider credentials outside OpenRouter. The base is validated on save.
 	if _, e := callJSON(ctx, a.jsonClient, "GET", "https://openrouter.ai/api/v1/key", key, nil, &v); e != nil {
-		return keyCredit{}, errors.New("OpenRouter credit limits could not be verified")
+		return errors.New("OpenRouter credit limits could not be verified")
 	}
 	d := v.Data
 	switch {
 	case d.Limit == nil || *d.Limit <= 0:
-		return keyCredit{}, errors.New("set a positive spending limit on the OpenRouter key")
+		return errors.New("set a positive spending limit on the OpenRouter key")
 	case *d.Limit > r.MonthlyUSD:
-		return keyCredit{}, errors.New("the OpenRouter key limit exceeds this resource’s monthly ceiling")
+		return errors.New("the OpenRouter key limit exceeds the maximum key limit allowed for this resource")
 	case d.Remaining == nil || *d.Remaining > *d.Limit:
-		return keyCredit{}, errors.New("OpenRouter did not report the key’s remaining allowance")
+		return errors.New("OpenRouter did not report the key’s remaining allowance")
 	case *d.Remaining <= 0:
-		return keyCredit{}, errors.New("the OpenRouter key has exhausted its spending allowance")
+		return errors.New("the OpenRouter key has exhausted its spending allowance")
 	case string(d.Reset) != "null" && string(d.Reset) != `"monthly"`:
-		return keyCredit{}, errors.New("use a monthly or non-resetting limit on the OpenRouter key")
+		return errors.New("use a monthly or non-resetting limit on the OpenRouter key")
 	}
-	credit := keyCredit{used: int64(math.Round((*d.Limit - *d.Remaining) * 1e6)), remaining: int64(math.Floor(*d.Remaining * 1e6))}
-	return credit, a.updateCredit(r, key, credit, checked)
+	credit := keyCredit{used: math.Round((*d.Limit-*d.Remaining)*1e6) / 1e6, limit: *d.Limit}
+	a.mu.Lock()
+	a.credits[keyScope(key)] = credit
+	a.mu.Unlock()
+	return nil
 }

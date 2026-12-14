@@ -11,7 +11,7 @@ import (
 
 const visionModel = "deepseek/deepseek-v4.1-flash-1017"
 
-func visionHost(t *testing.T, imagePrice string) *Agent {
+func visionHost(t *testing.T) *Agent {
 	t.Helper()
 	host := contributor(t)
 	t.Setenv("TEST_VISION_KEY", "provider-key")
@@ -27,11 +27,8 @@ func visionHost(t *testing.T, imagePrice string) *Agent {
 		if req.URL.Path == "/api/v1/key" {
 			return respond(200, `{"data":{"limit":10,"limit_remaining":10,"limit_reset":null}}`), nil
 		}
-		if req.URL.Path != "/api/v1/models/"+visionModel+"/endpoints" {
-			t.Fatal(req.URL.Path)
-		}
-		// Even a stale text-only catalog must not override upstream behavior.
-		return respond(200, `{"data":{"id":"`+visionModel+`","architecture":{"input_modalities":["text"]},"endpoints":[{"tag":"first","context_length":1000,"pricing":{"prompt":"0.000001","completion":"0"`+imagePrice+`},"supported_parameters":["max_tokens"]}]}}`), nil
+		t.Fatal("unexpected metadata lookup", req.URL.Path)
+		return nil, nil
 	})
 	return host
 }
@@ -54,7 +51,7 @@ func visionClient(t *testing.T, host *Agent) *Agent {
 }
 
 func TestVisionOpenRouterRelay(t *testing.T) {
-	host := visionHost(t, `,"image":"0.0125"`)
+	host := visionHost(t)
 	client := visionClient(t, host)
 	const inline = "data:image/png;base64,YWJj"
 	const link = "https://example.invalid/p.png"
@@ -76,11 +73,8 @@ func TestVisionOpenRouterRelay(t *testing.T) {
 		if calls < 3 && object(object(parts[2])["image_url"])["detail"] != "high" {
 			t.Fatal("lost detail")
 		}
-		if object(object(body["provider"])["max_price"])["image"] != 0.0125 {
-			t.Fatal("incorrect per-image price cap")
-		}
-		if _, held := host.spend.totals("resource-a", time.Now()); held != 26000 {
-			t.Fatalf("incorrect image hold %d", held)
+		if body["provider"] != nil || body["plugins"] != nil {
+			t.Fatal("router overrode OpenRouter defaults")
 		}
 		if calls == 4 {
 			return respond(404, providerError), nil
@@ -105,13 +99,10 @@ func TestVisionOpenRouterRelay(t *testing.T) {
 	if w.Code != 404 || strings.TrimSpace(w.Body.String()) != providerError || calls != 4 {
 		t.Fatal("missing OpenRouter error", w.Code, w.Body.String())
 	}
-	if paid, held := host.spend.totals("resource-a", time.Now()); paid != 75300 || held != 0 {
-		t.Fatal(paid, held)
-	}
 }
 
 func TestVisionStreamAndLargeInlineImage(t *testing.T) {
-	host := visionHost(t, "")
+	host := visionHost(t)
 	data := strings.Repeat("AAAA", 530000)
 	host.client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		var body fields
@@ -131,19 +122,18 @@ func TestVisionStreamAndLargeInlineImage(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "response.completed") {
 		t.Fatal(w.Code, w.Body.Len())
 	}
-	if paid, held := host.spend.totals("resource-a", time.Now()); paid != 200 || held != 0 {
-		t.Fatal(paid, held)
+	host.metrics.mu.Lock()
+	defer host.metrics.mu.Unlock()
+	if cost := host.metrics.rows[0].Event.Cost; cost == nil || *cost != 0.0002 {
+		t.Fatal("streamed charge missing from analytics")
 	}
 }
 
-func TestImageSharedBoundaryAndBudget(t *testing.T) {
-	host := visionHost(t, `,"image":"5"`)
+func TestImageSharedBoundary(t *testing.T) {
+	host := visionHost(t)
 	client := visionClient(t, host)
 	host.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected dispatch"); return nil, nil })
 	body := `{"model":"auto","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/a"}},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,AA=="}}]}]}`
-	if w := localCall(client, "POST", "/v1/chat/completions", body, ""); w.Code != 429 || w.Header().Get("X-RelayPool-Reason") != "budget" {
-		t.Fatal(w.Code, w.Body.String())
-	}
 	for _, src := range []string{"file:///tmp/fixture", "data:application/pdf;base64,YWJj", "/local/path"} {
 		if w := localCall(client, "POST", "/v1/chat/completions", strings.Replace(body, "https://example.invalid/a", src, 1), ""); w.Code != 400 {
 			t.Fatal(w.Code)

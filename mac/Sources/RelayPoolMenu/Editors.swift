@@ -136,10 +136,10 @@ struct DevicePage: View {
                             }.font(.caption).foregroundStyle(.secondary)
                             if backend.kind == "openrouter" {
                                 Text("\(backend.rpm) requests per minute").font(.caption).foregroundStyle(.secondary)
-                                if live?.online == true {
-                                    SpendReservation(used: live?.key_used_usd, reserved: live?.currentReservation, ceiling: backend.monthly_usd)
+                                if let live, live.online, let used = live.key_used_usd, let limit = live.key_limit_usd {
+                                    OpenRouterUsage(used: used, limit: limit)
                                 } else {
-                                    Text("Local ceiling \(backend.monthly_usd, format: .currency(code: "USD"))")
+                                    Text("Maximum allowed key limit \(backend.monthly_usd, format: .currency(code: "USD"))")
                                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 }
                             }
@@ -407,13 +407,9 @@ private struct BackendEditor: View {
                     .font(.caption).foregroundStyle(.secondary)
                 TextField("Requests per minute", value: $backend.rpm, format: .number)
                 if backend.kind == "openrouter" {
-                    TextField("Local spending ceiling (USD)", value: $backend.monthly_usd, format: .number)
-                    Text("Create a dedicated OpenRouter key with a monthly or non-resetting credit limit at or below this ceiling.")
+                    TextField("Maximum allowed key limit (USD)", value: $backend.monthly_usd, format: .number)
+                    Text("Set a monthly or lifetime limit on your OpenRouter key. RelayPool checks that the limit is at or below this amount before each request. OpenRouter enforces spending and chooses the provider.")
                         .font(.callout).foregroundStyle(.secondary)
-                    DisclosureGroup("How reservations work") {
-                        Text("RelayPool checks the key’s remaining balance and temporarily reserves the maximum input and output cost. When OpenRouter reports the charge, RelayPool releases the difference. If a response ends without a cost, RelayPool checks the key again after five minutes. The local ceiling covers today and the previous 32 UTC dates.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
                 }
             }
         }

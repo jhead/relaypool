@@ -17,6 +17,8 @@ import (
 	"unicode"
 )
 
+var catalogID = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
 const address = "127.0.0.1:11458"
 
 func capacity(configured int, kind string) int {
@@ -133,7 +135,7 @@ type Peer struct {
 	InFlight         int      `json:"in_flight"`
 	Detail           string   `json:"detail,omitempty"`
 	KeyUsedUSD       *float64 `json:"key_used_usd,omitempty"`
-	ReservedUSD      float64  `json:"reserved_usd,omitempty"`
+	KeyLimitUSD      *float64 `json:"key_limit_usd,omitempty"`
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`
 	Kind             string   `json:"kind"`
@@ -331,7 +333,7 @@ func (c Config) validate() error {
 			}
 		case "openrouter":
 			if r.BaseURL != "https://openrouter.ai/api/v1" || r.KeyEnv == "" || r.RPM < 1 || r.MonthlyUSD <= 0 {
-				return errors.New("OpenRouter requires its official endpoint, a key environment variable, positive RPM and monthly USD limit")
+				return errors.New("OpenRouter requires its official endpoint, a key environment variable, positive RPM and a maximum key limit in USD")
 			}
 		default:
 			return errors.New("kind must be openai, llama or openrouter")

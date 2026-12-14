@@ -33,7 +33,7 @@ func (f *endpointFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.KeyEnv, "api-key-env", "", "Name of the variable holding the backend key")
 	fs.IntVar(&f.MaxConcurrent, "max-concurrent", 0, "Simultaneous requests across all selected models")
 	fs.IntVar(&f.rpm, "rpm", 0, "Requests per minute")
-	fs.Float64Var(&f.monthly, "monthly-usd", 0, "OpenRouter spending ceiling in USD")
+	fs.Float64Var(&f.monthly, "monthly-usd", 0, "Maximum permitted OpenRouter key limit in USD")
 	fs.BoolVar(&f.All, "all-models", false, "Select all currently advertised model IDs")
 	fs.Func("model", "Model ID, repeat for multiple models (default first)", func(id string) error {
 		if !validModelID(id) {

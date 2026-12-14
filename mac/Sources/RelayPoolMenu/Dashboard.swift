@@ -268,9 +268,9 @@ struct ResourceInventory: View {
                                 .help("Requests reach this backend through \(resource.device_name).")
                         }
                     }.foregroundStyle(.secondary).font(.caption)
-                    if resource.online, resource.kind == "openrouter", resource.local || resource.currentReservation != nil {
-                        SpendReservation(used: resource.key_used_usd, reserved: resource.currentReservation,
-                                         ceiling: router.config?.resources.first { $0.id == resource.id }?.monthly_usd)
+                    if resource.online, resource.kind == "openrouter", resource.local,
+                       let used = resource.key_used_usd, let limit = resource.key_limit_usd {
+                        OpenRouterUsage(used: used, limit: limit)
                     }
                     if let detail = resource.availabilityDetail(privateOnly: router.privateInference) {
                         Text(detail).font(.caption).foregroundStyle(Ink.warning)

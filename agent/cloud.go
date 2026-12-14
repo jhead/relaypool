@@ -131,7 +131,7 @@ func (a *Agent) inspectModels(ctx context.Context, r Resource, private bool) mod
 		return modelHealth{[]string{}, "configured key environment variable is unset"}
 	}
 	if r.Kind == "openrouter" {
-		if _, err := a.verifyCredit(ctx, r, key); err != nil {
+		if err := a.verifyCredit(ctx, r, key); err != nil {
 			return modelHealth{[]string{}, err.Error()}
 		}
 	}
