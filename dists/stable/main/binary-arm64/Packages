@@ -1,13 +1,13 @@
 Package: relaypool
-Version: 0.2.14-1
+Version: 0.2.15-1
 Architecture: arm64
 Maintainer: RelayPool <packages@jxh.io>
 Depends: ca-certificates
-Filename: pool/0.2.14/relaypool_0.2.14-1_arm64.deb
-Size: 5816012
-MD5sum: 6f3913bd662f7085ed12de6973ce78d2
-SHA1: 3149fb2f12307bbd9c0608047d1bc3ff4aa16608
-SHA256: 942c7a527258915093338cb6f185dbee749f8c2c393fcde9b65ab9d0cec308c2
+Filename: pool/0.2.15/relaypool_0.2.15-1_arm64.deb
+Size: 5819700
+MD5sum: 95ce0761861774b7d17bed65539f1850
+SHA1: 0511234931e9189b9f4c0760c5573950d04ad7ae
+SHA256: 8148f5b33abb2a5fc9a279e0abd34fe4e11fc090bc0752e089c7854e9b99b4de
 Section: net
 Priority: optional
 Homepage: https://github.com/jhead/relaypool
