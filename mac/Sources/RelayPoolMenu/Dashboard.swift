@@ -269,7 +269,7 @@ struct ResourceInventory: View {
                         }
                     }.foregroundStyle(.secondary).font(.caption)
                     if resource.online, resource.kind == "openrouter", resource.local || resource.currentReservation != nil {
-                        SpendReservation(reserved: resource.currentReservation,
+                        SpendReservation(used: resource.key_used_usd, reserved: resource.currentReservation,
                                          ceiling: router.config?.resources.first { $0.id == resource.id }?.monthly_usd)
                     }
                     if let detail = resource.availabilityDetail(privateOnly: router.privateInference) {

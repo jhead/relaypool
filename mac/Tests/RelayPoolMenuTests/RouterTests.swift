@@ -34,7 +34,7 @@ final class FixtureProtocol: URLProtocol {
 
 final class RouterTests: XCTestCase {
     private let statusJSON = """
-    {"paused":false,"enrolled":true,"endpoint":"http://127.0.0.1:11458/v1","team":{"id":"fixture","name":"Preview team"},"stats":{"devices":7,"resources":12},"workloads":[{"id":"w","pool":"daily","resource":"gpu","started_at":"2026-12-11T10:00:00Z","status":"completed"}],"resources":[{"id":"gpu","name":"Studio desktop","kind":"llama","model":"qwen-instruct","online":true,"device_name":"RTX 4070 SUPER","local":false,"max_concurrent":2,"in_flight":2},{"id":"mac","name":"MacBook Pro","kind":"llama","model":"local-assistant","online":false,"device_name":"M4 Max","local":true,"detail":"Model server is offline"},{"id":"cloud","name":"OpenRouter","kind":"openrouter","model":"capped-fallback","online":true,"device_name":"MacBook Pro","local":true,"reserved_usd":0.10625,"max_concurrent":4,"in_flight":1},{"id":"asleep","name":"OpenRouter fallback","kind":"openrouter","model":"personal-model","models":["personal-model"],"online":false,"device_name":"Office Mac mini","local":false,"reserved_usd":22,"max_concurrent":4,"in_flight":4,"detail":"All slots occupied"}]}
+    {"paused":false,"enrolled":true,"endpoint":"http://127.0.0.1:11458/v1","team":{"id":"fixture","name":"Preview team"},"stats":{"devices":7,"resources":12},"workloads":[{"id":"w","pool":"daily","resource":"gpu","started_at":"2026-12-11T10:00:00Z","status":"completed"}],"resources":[{"id":"gpu","name":"Studio desktop","kind":"llama","model":"qwen-instruct","online":true,"device_name":"RTX 4070 SUPER","local":false,"max_concurrent":2,"in_flight":2},{"id":"mac","name":"MacBook Pro","kind":"llama","model":"local-assistant","online":false,"device_name":"M4 Max","local":true,"detail":"Model server is offline"},{"id":"cloud","name":"OpenRouter","kind":"openrouter","model":"capped-fallback","online":true,"device_name":"MacBook Pro","local":true,"key_used_usd":0.598,"reserved_usd":0.10625,"max_concurrent":4,"in_flight":1},{"id":"asleep","name":"OpenRouter fallback","kind":"openrouter","model":"personal-model","models":["personal-model"],"online":false,"device_name":"Office Mac mini","local":false,"reserved_usd":22,"max_concurrent":4,"in_flight":4,"detail":"All slots occupied"}]}
     """
     private let configJSON = """
     {"control_url":"https://example.test","device_name":"MacBook Pro","contribute":false,"peer_listen":"127.0.0.1:11459","advertise_url":"","resources":null,"pools":[{"name":"daily","members":["gpu","mac","asleep"]}],"extension_field":9}
@@ -264,6 +264,7 @@ final class RouterTests: XCTestCase {
         XCTAssertEqual(legacyBackend.concurrentLimit, 1)
         XCTAssertEqual(router.resources.first { $0.id == "mac" }?.detail, "Model server is offline")
         XCTAssertEqual(router.resources.first { $0.id == "cloud" }?.reserved_usd, 0.10625)
+        XCTAssertEqual(router.resources.first { $0.id == "cloud" }?.key_used_usd, 0.598)
         XCTAssertNil(router.resources.first { $0.id == "gpu" }?.reserved_usd)
         XCTAssertEqual(router.config?.resources.count, 0)
         XCTAssertEqual(router.config?.share_analytics, false)

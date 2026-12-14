@@ -132,6 +132,7 @@ type Peer struct {
 	MaxConcurrent    int      `json:"max_concurrent"`
 	InFlight         int      `json:"in_flight"`
 	Detail           string   `json:"detail,omitempty"`
+	KeyUsedUSD       *float64 `json:"key_used_usd,omitempty"`
 	ReservedUSD      float64  `json:"reserved_usd,omitempty"`
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`

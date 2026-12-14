@@ -30,7 +30,8 @@ type Agent struct {
 	capacityDirty                    bool
 	healthDetail                     map[string]string
 	accessSlots                      chan struct{}
-	spend                            map[string]spendDay
+	spend                            spendLedger
+	credits                          map[string]keyCredit
 	dir, listen, admin               string
 	lock                             *os.File
 	ctx                              context.Context
@@ -73,7 +74,7 @@ func openAgent(dir string) (*Agent, error) {
 	transport.ResponseHeaderTimeout = 120 * time.Second
 	transport.MaxIdleConnsPerHost = 12
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	a := &Agent{occupancy: map[string]int{}, accessSlots: make(chan struct{}, 16), healthDetail: map[string]string{}, spend: map[string]spendDay{}, dir: dir, listen: address, lock: f, ctx: ctx, cancel: cancel, cfg: defaults(), wake: make(chan struct{}, 1), health: map[string]bool{}, active: map[string]Work{}, history: []Work{}, hits: map[string][]int64{}, client: &http.Client{Transport: transport, CheckRedirect: noRedirect}, jsonClient: &http.Client{Transport: transport, Timeout: 7 * time.Second, CheckRedirect: noRedirect}}
+	a := &Agent{occupancy: map[string]int{}, accessSlots: make(chan struct{}, 16), healthDetail: map[string]string{}, spend: newSpendLedger(), credits: map[string]keyCredit{}, dir: dir, listen: address, lock: f, ctx: ctx, cancel: cancel, cfg: defaults(), wake: make(chan struct{}, 1), health: map[string]bool{}, active: map[string]Work{}, history: []Work{}, hits: map[string][]int64{}, client: &http.Client{Transport: transport, CheckRedirect: noRedirect}, jsonClient: &http.Client{Transport: transport, Timeout: 7 * time.Second, CheckRedirect: noRedirect}}
 	secure := privateTransport(transport)
 	a.privateClient = &http.Client{Transport: secure, CheckRedirect: noRedirect}
 	a.privateJSONClient = &http.Client{Transport: secure, Timeout: 7 * time.Second, CheckRedirect: noRedirect}
@@ -105,7 +106,14 @@ func openAgent(dir string) (*Agent, error) {
 			return nil, fmt.Errorf("%s: %w", name, e)
 		}
 	}
-	if a.hits == nil || a.spend == nil {
+	// Interrupted requests from a prior process may still be running upstream.
+	for id, h := range a.spend.Holds {
+		if h.Recheck.IsZero() {
+			h.Recheck = time.Now().UTC().Add(5 * time.Minute)
+			a.spend.Holds[id] = h
+		}
+	}
+	if a.hits == nil {
 		return nil, errors.New("invalid rate.json")
 	}
 	b, e := os.ReadFile(filepath.Join(dir, "admin.token"))
@@ -167,19 +175,23 @@ func (a *Agent) peersLocked() []Peer {
 	limits := backendLimits(a.cfg.Resources)
 	for _, r := range a.cfg.Resources {
 		own[r.ID] = true
-		var reserved int64
-		cut := time.Now().UTC().AddDate(0, 0, -32).Format("2006-01-02")
-		for day, line := range a.spend {
-			if day >= cut {
-				reserved += line["resource-"+r.ID]
-			}
-		}
 		models := a.modelsLocked(r)
 		primary := r.Model
 		if len(models) > 0 {
 			primary = models[0]
 		}
-		peers = append(peers, Peer{PrivateEligible: r.privateEligible(), ConfiguredModels: selected(r.Models, r.Model), Models: models, MaxConcurrent: limits[r.slotKey()], InFlight: a.occupancy[r.slotKey()], Detail: a.healthDetail[r.ID], ReservedUSD: float64(reserved) / 1e6, ID: r.ID, Name: r.Name, Model: primary, Kind: r.Kind, Online: a.health[r.ID], DeviceName: a.cfg.DeviceName, Local: true})
+		p := Peer{PrivateEligible: r.privateEligible(), ConfiguredModels: selected(r.Models, r.Model), Models: models, MaxConcurrent: limits[r.slotKey()], InFlight: a.occupancy[r.slotKey()], Detail: a.healthDetail[r.ID], ID: r.ID, Name: r.Name, Model: primary, Kind: r.Kind, Online: a.health[r.ID], DeviceName: a.cfg.DeviceName, Local: true}
+		if r.Kind == "openrouter" {
+			now := time.Now()
+			_, byResource := a.spend.totals("resource-"+r.ID, now)
+			_, byKey := a.spend.totals(r.slotKey(), now)
+			p.ReservedUSD = float64(max(byKey, byResource)) / 1e6
+			if credit, ok := a.credits[r.slotKey()]; ok {
+				used := float64(credit.used) / 1e6
+				p.KeyUsedUSD = &used
+			}
+		}
+		peers = append(peers, p)
 	}
 	for _, r := range a.snap.Resources {
 		if own[r.ID] {

@@ -135,7 +135,7 @@ func TestOpenRouterToolOutputLimits(t *testing.T) {
 	if sent != 2 {
 		t.Fatal(sent)
 	}
-	if got := a.spend[time.Now().UTC().Format("2006-01-02")]["resource-or"]; got != 2*(131072+32768*10) {
+	if _, got := a.spend.totals("resource-or", time.Now()); got != 2*(131072+32768*10) {
 		t.Fatalf("incorrect reservation %d", got)
 	}
 }

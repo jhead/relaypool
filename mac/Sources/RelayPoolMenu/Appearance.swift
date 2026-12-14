@@ -115,18 +115,20 @@ func copyText(_ text: String) {
 }
 
 struct SpendReservation: View {
+    let used: Double?
     let reserved: Double?
     let ceiling: Double?
     private func usd(_ value: Double) -> String {
         value.formatted(.currency(code: "USD").precision(.fractionLength(2...6)))
     }
     var body: some View {
-        let held = reserved.map { usd($0) + " reserved" } ?? "No holds reported"
-        let limit = ceiling.map { " · " + usd($0) + " local ceiling" } ?? ""
-        Text(held + limit)
+        let spent = used.map { usd($0) + " used on key" }
+        let held = reserved.flatMap { $0 > 0 ? usd($0) + " pending" : nil }
+        let limit = ceiling.map { usd($0) + " local ceiling" }
+        Text([spent, held, limit].compactMap { $0 }.joined(separator: " · "))
             .font(.caption.monospacedDigit())
-            .foregroundStyle((reserved ?? 0) >= (ceiling ?? .infinity) ? Ink.warning : .secondary)
-            .help("The router keeps worst-case reservations for today and the previous 32 UTC dates. OpenRouter reports actual charges.")
+            .foregroundStyle((reserved ?? 0) + (used ?? 0) >= (ceiling ?? .infinity) ? Ink.warning : .secondary)
+            .help("OpenRouter reports usage against the key’s current limit. Pending estimates cover active requests and charges awaiting confirmation.")
     }
 }
 

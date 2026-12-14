@@ -20,6 +20,7 @@ struct InventoryResource: Codable, Identifiable {
     var private_eligible: Bool?
     var detail: String?
     var reserved_usd: Double?
+    var key_used_usd: Double?
     var max_concurrent: Int?
     var in_flight: Int?
     var currentCapacity: (active: Int, limit: Int)? {

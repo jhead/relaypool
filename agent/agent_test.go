@@ -365,7 +365,7 @@ func TestConservativeSpendSurvivesRestart(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if a.reserveSpend(r, "same-key", 6000) == nil {
+			if _, err := a.reserveSpend(r, "same-key", 6000, keyCredit{remaining: 10000}); err == nil {
 				accepted.Add(1)
 			}
 		}()
@@ -380,14 +380,14 @@ func TestConservativeSpendSurvivesRestart(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer a.Close()
-	if a.reserveSpend(r, "rotated", 5000) == nil {
+	if _, err := a.reserveSpend(r, "rotated", 5000, keyCredit{remaining: 10000}); err == nil {
 		t.Fatal("key rotation bypassed resource ceiling")
 	}
 	r.ID = "second-resource"
-	if a.reserveSpend(r, "same-key", 5000) == nil {
+	if _, err := a.reserveSpend(r, "same-key", 5000, keyCredit{remaining: 10000}); err == nil {
 		t.Fatal("new resource bypassed key ceiling")
 	}
-	if a.reserveSpend(r, "same-key", 4000) != nil {
+	if _, err := a.reserveSpend(r, "same-key", 4000, keyCredit{remaining: 10000}); err != nil {
 		t.Fatal("exact cap rejected")
 	}
 }

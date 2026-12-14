@@ -264,6 +264,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 	refreshed := false
 	tried := map[string]bool{}
 	capacityLimited := false
+	budgetLimited := false
 	code, reason := 503, "no online resource in this pool"
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
@@ -382,6 +383,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 				result = trace.cancel(499)
 				return
 			}
+			budgetLimited = errors.Is(e, errBudget)
 			trace.endAttempt(st, attemptReason(st))
 			reason = e.Error()
 			code = st
@@ -394,17 +396,26 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		if resp.StatusCode == 404 || (c.peer.Kind == "openrouter" && (resp.StatusCode == 402 || resp.StatusCode == 403)) || resp.StatusCode == 429 || resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 {
 			code = resp.StatusCode
 			reasonClass := attemptReason(code)
+			budgetLimited = code == 429 && !c.peer.Local && resp.Header.Get("X-RelayPool-Reason") == "budget"
+			if code == 429 && c.peer.Local {
+				reasonClass = "upstream"
+			}
 			if code == 429 && resp.Header.Get("X-RelayPool-Reason") == "capacity" {
 				reasonClass = "capacity"
 				capacityLimited = true
 			}
 			trace.endAttempt(code, reasonClass)
 			reason = fmt.Sprintf("%s returned HTTP %d", c.peer.Name, code)
+			if budgetLimited {
+				reason = errBudget.Error()
+			}
 			resp.Body.Close()
+			a.settleSpend(resp.hold, nil)
 			continue
 		}
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 			resp.Body.Close()
+			a.settleSpend(resp.hold, nil)
 			trace.endAttempt(502, "upstream")
 			reject(w, 502, "upstream redirect refused")
 			return
@@ -424,9 +435,13 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		controller := http.NewResponseController(w)
 		controller.Flush()
 		copied := copyStream(w, controller, observed)
+		a.settleSpend(resp.hold, trace.event.Cost)
 		result = trace.complete(resp.StatusCode, copied, ctx.Err())
 		resp.Body.Close()
 		return
+	}
+	if code == 429 && !capacityLimited && budgetLimited {
+		w.Header().Set("X-RelayPool-Reason", "budget")
 	}
 	if code == 429 && capacityLimited {
 		w.Header().Set("Retry-After", "1")
@@ -482,7 +497,12 @@ func copyStream(w http.ResponseWriter, c *http.ResponseController, src *usageRea
 	}
 }
 
-func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c candidate, strict bool) (*http.Response, bool, int, error) {
+type attemptResponse struct {
+	*http.Response
+	hold string
+}
+
+func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c candidate, strict bool) (*attemptResponse, bool, int, error) {
 	client := a.client
 	path := "/chat/completions"
 	if strict {
@@ -504,6 +524,7 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 	}
 	body = outgoing
 	var q priceQuote
+	var credit keyCredit
 	base, key := c.peer.BaseURL, c.peer.Token
 	if c.peer.Local {
 		if string(body["stream"]) == "true" {
@@ -526,10 +547,11 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 			if e := validateSharedChat(body); e != nil {
 				return nil, true, 400, e
 			}
-			if e := a.verifyCredit(ctx, r, key); e != nil {
+			var e error
+			credit, e = a.verifyCredit(ctx, r, key)
+			if e != nil {
 				return nil, true, 429, e
 			}
-			var e error
 			q, e = a.quote(ctx, r, key, body)
 			if e != nil {
 				var invalid outputLimitError
@@ -542,11 +564,6 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 		}
 		if e := a.reserve(r, key); e != nil {
 			return nil, true, 429, e
-		}
-		if r.Kind == "openrouter" {
-			if e := a.reserveSpend(r, key, q.Amount); e != nil {
-				return nil, true, 429, e
-			}
 		}
 	} else if e := validateSharedChat(body); e != nil {
 		return nil, true, 400, e
@@ -564,14 +581,27 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
+	var hold string
+	if c.peer.Local && c.backend.Kind == "openrouter" {
+		hold, e = a.reserveSpend(c.backend, key, q.Amount, credit)
+		if e != nil {
+			return nil, true, 429, e
+		}
+	}
 	resp, e := client.Do(req)
 	if e != nil {
 		var op *net.OpError
 		if errors.As(e, &op) && op.Op == "dial" {
+			a.settleSpend(hold, new(float64))
 			return nil, true, 503, fmt.Errorf("%s is unreachable", c.peer.Name)
 		}
+		a.settleSpend(hold, nil)
 		// Delivery may have succeeded. Never replay an ambiguous transport failure.
 		return nil, false, 502, errors.New("upstream connection interrupted")
 	}
-	return resp, false, 0, nil
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		a.settleSpend(hold, new(float64))
+		hold = ""
+	}
+	return &attemptResponse{resp, hold}, false, 0, nil
 }

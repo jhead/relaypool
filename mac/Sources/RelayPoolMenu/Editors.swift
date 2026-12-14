@@ -137,7 +137,7 @@ struct DevicePage: View {
                             if backend.kind == "openrouter" {
                                 Text("\(backend.rpm) requests per minute").font(.caption).foregroundStyle(.secondary)
                                 if live?.online == true {
-                                    SpendReservation(reserved: live?.currentReservation, ceiling: backend.monthly_usd)
+                                    SpendReservation(used: live?.key_used_usd, reserved: live?.currentReservation, ceiling: backend.monthly_usd)
                                 } else {
                                     Text("Local ceiling \(backend.monthly_usd, format: .currency(code: "USD"))")
                                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -411,7 +411,7 @@ private struct BackendEditor: View {
                     Text("Create a dedicated OpenRouter key with a monthly or non-resetting credit limit at or below this ceiling.")
                         .font(.callout).foregroundStyle(.secondary)
                     DisclosureGroup("How reservations work") {
-                        Text("Each request reserves the provider’s full input context plus the requested output limit. Holds persist through failure or cancellation and remain in the ledger for the request’s UTC date and the next 32 UTC dates. A cheaper model can fit a smaller ceiling.")
+                        Text("RelayPool checks the key’s remaining balance and temporarily reserves the maximum input and output cost. When OpenRouter reports the charge, RelayPool releases the difference. If a response ends without a cost, RelayPool checks the key again after five minutes. The local ceiling covers today and the previous 32 UTC dates.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // The upstream price ceilings use dollars per million tokens. The ledger
@@ -230,49 +229,4 @@ func (q priceQuote) apply(body map[string]json.RawMessage) {
 	body["max_tokens"], _ = json.Marshal(q.Output)
 	body["provider"], _ = json.Marshal(map[string]any{"only": []string{q.Tag}, "allow_fallbacks": false, "require_parameters": true, "max_price": map[string]float64{"prompt": float64(q.Prompt) / 1e6, "completion": float64(q.Completion) / 1e6, "request": 0, "image": 0}})
 	body["plugins"] = json.RawMessage("[]")
-}
-
-type spendDay map[string]int64
-
-// Keep a rolling 32 days of reservations, including interrupted/uncertain
-// deliveries. A month boundary or daemon crash cannot free an in-flight charge.
-func (a *Agent) reserveSpend(r Resource, key string, amount int64) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	today := time.Now().UTC()
-	cut := today.AddDate(0, 0, -32).Format("2006-01-02")
-	day := today.Format("2006-01-02")
-	cap := int64(math.Floor(r.MonthlyUSD * 1e6))
-	keys := []string{"resource-" + r.ID, keyScope(key)}
-	next := map[string]spendDay{}
-	for d, line := range a.spend {
-		if d >= cut {
-			copy := spendDay{}
-			for k, v := range line {
-				if v < 0 || v > 1e15 {
-					return errors.New("invalid spend ledger")
-				}
-				copy[k] = v
-			}
-			next[d] = copy
-		}
-	}
-	if next[day] == nil {
-		next[day] = spendDay{}
-	}
-	for _, k := range keys {
-		total := amount
-		for _, line := range next {
-			total += line[k]
-		}
-		if total > cap {
-			return errors.New("local spend reservation limit reached")
-		}
-		next[day][k] += amount
-	}
-	if e := saveData(a.dir, "spend.json", next); e != nil {
-		return errors.New("could not persist spend reservation")
-	}
-	a.spend = next
-	return nil
 }
