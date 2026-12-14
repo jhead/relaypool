@@ -16,9 +16,9 @@ import (
 // The upstream price ceilings use dollars per million tokens. The ledger
 // stores whole microdollars, rounding every reservation up.
 type priceQuote struct {
-	Tag                        string
-	Prompt, Completion, Amount int64
-	Output                     int
+	Tag                               string
+	Prompt, Completion, Image, Amount int64
+	Output                            int
 }
 
 var catalogID = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -32,6 +32,9 @@ type offer struct {
 }
 
 func price(raw json.RawMessage) (int64, bool) {
+	return priceUpTo(raw, 0.001)
+}
+func priceUpTo(raw json.RawMessage, limit float64) (int64, bool) {
 	var s string
 	if json.Unmarshal(raw, &s) != nil {
 		return 0, false
@@ -41,7 +44,7 @@ func price(raw json.RawMessage) (int64, bool) {
 		return 0, false
 	}
 	value, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(value) || value < 0 || value > 0.001 || value > 0 && value < 1e-24 {
+	if err != nil || math.IsNaN(value) || value < 0 || value > limit || value > 0 && value < 1e-24 {
 		return 0, false
 	}
 	if value == 0 {
@@ -78,7 +81,7 @@ type outputLimitError string
 
 func (e outputLimitError) Error() string { return string(e) }
 
-func quoteEndpoint(o offer, output int) (priceQuote, bool) {
+func quoteEndpoint(o offer, output int, images int64) (priceQuote, bool) {
 	q := priceQuote{Tag: o.Tag, Output: output}
 	if o.Tag == "" || output <= 0 || output > o.outputLimit() {
 		return q, false
@@ -109,6 +112,14 @@ func quoteEndpoint(o offer, output int) (priceQuote, bool) {
 			}
 			continue
 		}
+		if k == "image" {
+			// This rate is per image, not per million tokens.
+			q.Image, ok = priceUpTo(raw, 1e6)
+			if !ok {
+				return q, false
+			}
+			continue
+		}
 		n, ok := price(raw)
 		if !ok {
 			return q, false
@@ -126,9 +137,15 @@ func quoteEndpoint(o offer, output int) (priceQuote, bool) {
 		}
 	}
 	q.Amount = (o.Context*q.Prompt + int64(output)*q.Completion + 999999) / 1000000
+	// Round up before multiplying to keep large per-image rates in range.
+	unit := (q.Image + 999999) / 1000000
+	if images < 0 || unit > 0 && images > (math.MaxInt64-q.Amount)/unit {
+		return q, false
+	}
+	q.Amount += images * unit
 	return q, true
 }
-func (a *Agent) quote(ctx context.Context, r Resource, key string, body map[string]json.RawMessage) (priceQuote, error) {
+func (a *Agent) quote(ctx context.Context, r Resource, key string, body map[string]json.RawMessage, images int64) (priceQuote, error) {
 	if !catalogID.MatchString(r.Model) {
 		return priceQuote{}, errors.New("use a fixed OpenRouter author/model ID")
 	}
@@ -196,7 +213,7 @@ func (a *Agent) quote(ctx context.Context, r Resource, key string, body map[stri
 			continue
 		}
 		limit := o.outputLimit()
-		q, ok := quoteEndpoint(o, min(output, limit))
+		q, ok := quoteEndpoint(o, min(output, limit), images)
 		if !ok {
 			continue
 		}
@@ -215,7 +232,7 @@ func (a *Agent) quote(ctx context.Context, r Resource, key string, body map[stri
 		if len(required) > 0 {
 			return selected, errors.New("no eligible OpenRouter endpoint with bounded pricing supports " + strings.Join(required, ", "))
 		}
-		return selected, errors.New("no uniquely pinnable text endpoint with bounded pricing")
+		return selected, errors.New("no uniquely pinnable endpoint with bounded pricing")
 	}
 	return selected, nil
 }
@@ -227,6 +244,6 @@ func (q priceQuote) apply(body map[string]json.RawMessage) {
 	}
 	delete(body, "max_completion_tokens")
 	body["max_tokens"], _ = json.Marshal(q.Output)
-	body["provider"], _ = json.Marshal(map[string]any{"only": []string{q.Tag}, "allow_fallbacks": false, "require_parameters": true, "max_price": map[string]float64{"prompt": float64(q.Prompt) / 1e6, "completion": float64(q.Completion) / 1e6, "request": 0, "image": 0}})
+	body["provider"], _ = json.Marshal(map[string]any{"only": []string{q.Tag}, "allow_fallbacks": false, "require_parameters": true, "max_price": map[string]float64{"prompt": float64(q.Prompt) / 1e6, "completion": float64(q.Completion) / 1e6, "request": 0, "image": float64(q.Image) / 1e12}})
 	body["plugins"] = json.RawMessage("[]")
 }

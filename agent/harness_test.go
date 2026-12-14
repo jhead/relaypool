@@ -78,6 +78,15 @@ func TestHarnessAddRemovePreservesUserFiles(t *testing.T) {
 			if err != nil || !bytes.Contains(v, []byte("@opencode/ai/providers/openai-compatible")) || !bytes.Contains(data, []byte("// comment")) {
 				t.Fatal("JSONC lost", err, string(data))
 			}
+			var cfg fields
+			if err := json.Unmarshal(v, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			provider := object(object(cfg["providers"])["relaypool"])
+			model := object(object(provider["models"])["team/chat:4b"])
+			if model["attachment"] != true || compactJSON(object(model["modalities"])["input"]) != `["text","image"]` {
+				t.Fatal("OpenCode image input missing")
+			}
 		}
 		receipt, _ := os.ReadFile(h.receiptPath)
 		out, _ := json.Marshal(installed)

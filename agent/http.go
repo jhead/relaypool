@@ -26,11 +26,29 @@ func reject(w http.ResponseWriter, status int, msg string) {
 	send(w, status, map[string]any{"error": map[string]string{"message": msg}})
 }
 func decode(w http.ResponseWriter, r *http.Request, dst any) error {
+	return decodeLimited(w, r, dst, 2<<20)
+}
+
+// Allow base64 screenshots on inference routes without raising admin limits.
+func decodeInference(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if err := decodeLimited(w, r, dst, 32<<20); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			reject(w, 413, "inference request exceeds 32 MiB")
+		} else {
+			reject(w, 400, err.Error())
+		}
+		return false
+	}
+	return true
+}
+
+func decodeLimited(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
 	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if media != "application/json" {
 		return errors.New("Content-Type application/json required")
 	}
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	if e := d.Decode(dst); e != nil {
 		return e

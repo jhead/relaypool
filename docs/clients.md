@@ -41,6 +41,10 @@ The Mac app and CLI check the environment they run in, including `CODEX_HOME`, `
 
 [Codex uses Responses](https://developers.openai.com/codex/config-reference/), and [Claude Code uses Messages](https://code.claude.com/docs/en/llm-gateway). RelayPool translates these protocols on the local router. OpenCode and Hermes use Chat Completions directly. All four follow your routing, pause, privacy and provider limits.
 
-The adapters cover stateless text, streamed replies, function declarations, calls and tool results. They need full conversation history each turn. Tool arguments arrive after assembly. Image input, hosted tools, server-side conversations, extended thinking blocks, token counting and background runs are outside this subset. Select a model with enough context for the client’s instructions and tools.
+The adapters cover stateless text, image input, streamed replies, function declarations, calls and tool results. They need full conversation history each turn. Tool arguments arrive after assembly. Hosted tools, server-side conversations, extended thinking blocks, token counting and background runs are outside this subset. Select a model with enough context for the client’s instructions and tools.
+
+**[OpenRouter vision](../agent/README.md#openrouter-image-input)** accepts Chat Completions `image_url`, Responses `input_image`, and Messages `image` blocks with a URL or inline base64 data. This includes screenshots in tool results. Use a direct image reference instead of a provider file ID. The selected model decides what it can process.
+
+New OpenCode snippets declare text and image input. If an older RelayPool profile prevents attachments, review its settings and re-add the provider from **Overview** or merge `"attachment": true, "modalities": {"input": ["text", "image"], "output": ["text"]}` into the model entry. Upgrading RelayPool leaves existing client files unchanged.
 
 The default endpoint is `http://127.0.0.1:11458/v1`. Set `RELAYPOOL_LISTEN` in the setup environment for a different loopback port. If you require `RELAYPOOL_API_KEY`, export it for both setup and launch. The generated configuration refers to the variable instead of copying its value. Provider credentials stay on the router hosting that resource.

@@ -393,17 +393,17 @@ func TestConservativeSpendSurvivesRestart(t *testing.T) {
 }
 func TestQuotesRejectUnboundedBilling(t *testing.T) {
 	o := offer{Tag: "example", Context: 8192, MaxOutput: 4096, Parameters: []string{"max_tokens"}, Pricing: map[string]json.RawMessage{"prompt": json.RawMessage(`"0.000001"`), "completion": json.RawMessage(`"0.000002"`)}}
-	q, ok := quoteEndpoint(o, 1024)
+	q, ok := quoteEndpoint(o, 1024, 0)
 	if !ok || q.Amount != 8192+2048 {
 		t.Fatalf("wrong upper bound: %+v", q)
 	}
 	o.Pricing["tiered"] = json.RawMessage(`[{"price":"1"}]`)
-	if _, ok := quoteEndpoint(o, 1024); ok {
+	if _, ok := quoteEndpoint(o, 1024, 0); ok {
 		t.Fatal("accepted unknown tariff")
 	}
 	delete(o.Pricing, "tiered")
 	o.Pricing["request"] = json.RawMessage(`"0.0001"`)
-	if _, ok := quoteEndpoint(o, 1024); ok {
+	if _, ok := quoteEndpoint(o, 1024, 0); ok {
 		t.Fatal("accepted per-request surcharge")
 	}
 }
@@ -412,7 +412,7 @@ func TestRealisticProviderPriceShape(t *testing.T) {
 	if e := json.Unmarshal([]byte(`{"tag":"deepinfra/fp8/flex","context_length":40960,"pricing":{"prompt":"0.000000064","completion":"0.000000224","discount":0},"max_completion_tokens":16384,"supported_parameters":["reasoning","max_tokens"]}`), &o); e != nil {
 		t.Fatal(e)
 	}
-	q, ok := quoteEndpoint(o, 1024)
+	q, ok := quoteEndpoint(o, 1024, 0)
 	if !ok || q.Amount != 2851 {
 		t.Fatalf("unexpected catalog quote %+v", q)
 	}

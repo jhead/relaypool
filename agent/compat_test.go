@@ -76,7 +76,7 @@ func TestAdapterRejectsUnsupportedInputAndBrokenStream(t *testing.T) {
 	a := testAgent(t)
 	setPool(a, "ordered")
 	for _, body := range []string{
-		`{"model":"auto","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.org"}]}]}`,
+		`{"model":"auto","input":[{"role":"user","content":[{"type":"input_image","file_id":"missing"}]}]}`,
 		`{"model":"auto","input":"hello","previous_response_id":"unknown"}`,
 	} {
 		if w := localCall(a, "POST", "/v1/responses", body, ""); w.Code != 400 {

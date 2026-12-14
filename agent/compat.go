@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// Stateless, text-only adapters on the loopback listener. Team relays still
+// Stateless adapters on the loopback listener. Team relays still
 // receive only the restricted Chat Completions format.
 type fields = map[string]any
 
@@ -33,7 +33,7 @@ type chatInput struct {
 	custom    map[string]bool
 }
 
-func (c *chatInput) message(role, text string) {
+func (c *chatInput) message(role string, text any) {
 	if role == "developer" {
 		role = "system"
 	}
@@ -49,22 +49,66 @@ func (c *chatInput) toolCall(id, name, args string) {
 	}
 	c.messages = append(c.messages, fields{"role": "assistant", "content": nil, "tool_calls": []fields{call}})
 }
-func toolText(v any) (string, error) {
+
+// Preserve mixed content in its original order. Keep the existing string
+// representation for clients and backends that exchange only text.
+type contentParts []fields
+
+func (parts contentParts) content() any {
+	var texts []string
+	for _, p := range parts {
+		if p["type"] != "text" {
+			return parts
+		}
+		texts = append(texts, str(p["text"]))
+	}
+	return strings.Join(texts, "\n")
+}
+func (parts *contentParts) add(p fields) error {
+	var ref string
+	switch p["type"] {
+	case "text", "input_text", "output_text":
+		*parts = append(*parts, fields{"type": "text", "text": str(p["text"])})
+		return nil
+	case "input_image":
+		ref = str(p["image_url"])
+	case "image":
+		source := object(p["source"])
+		switch source["type"] {
+		case "url":
+			ref = str(source["url"])
+		case "base64":
+			ref = "data:" + str(source["media_type"]) + ";base64," + str(source["data"])
+		}
+	default:
+		return errors.New("unsupported content block")
+	}
+	if !imageSource(ref) {
+		return errors.New("expected an HTTP(S) image URL or base64 image data URL")
+	}
+	image := fields{"url": ref}
+	if detail := p["detail"]; detail != nil {
+		image["detail"] = detail
+	}
+	*parts = append(*parts, fields{"type": "image_url", "image_url": image})
+	return nil
+}
+
+func toolContent(v any) (any, error) {
 	if s, ok := v.(string); ok {
 		return s, nil
 	}
-	var parts []string
-	for _, p := range array(v) {
-		switch object(p)["type"] {
-		case "text", "input_text", "output_text":
-			parts = append(parts, str(object(p)["text"]))
-		case "tool_reference":
-			parts = append(parts, str(object(p)["tool_name"]))
-		default:
-			return "", errors.New("only text tool results are supported")
+	var parts contentParts
+	for _, block := range array(v) {
+		p := object(block)
+		if p["type"] == "tool_reference" {
+			p = fields{"type": "text", "text": p["tool_name"]}
+		}
+		if err := parts.add(p); err != nil {
+			return nil, err
 		}
 	}
-	return strings.Join(parts, "\n"), nil
+	return parts.content(), nil
 }
 
 func (c *chatInput) history(item fields) error {
@@ -79,7 +123,7 @@ func (c *chatInput) history(item fields) error {
 		c.toolCall(str(item["call_id"]), str(item["name"]), args)
 		return nil
 	case "function_call_output", "custom_tool_call_output":
-		text, err := toolText(item["output"])
+		text, err := toolContent(item["output"])
 		if err != nil {
 			return err
 		}
@@ -97,18 +141,20 @@ func (c *chatInput) history(item fields) error {
 		c.message(role, text)
 		return nil
 	}
-	var parts []string
+	var parts contentParts
 	flush := func() {
 		if len(parts) > 0 {
-			c.message(role, strings.Join(parts, "\n"))
+			c.message(role, parts.content())
 			parts = nil
 		}
 	}
 	for _, block := range array(item["content"]) {
 		p := object(block)
 		switch p["type"] {
-		case "input_text", "output_text", "text":
-			parts = append(parts, str(p["text"]))
+		case "input_text", "output_text", "text", "input_image", "image":
+			if err := parts.add(p); err != nil {
+				return err
+			}
 		case "thinking", "redacted_thinking":
 			continue
 		case "tool_use":
@@ -116,13 +162,13 @@ func (c *chatInput) history(item fields) error {
 			c.toolCall(str(p["id"]), str(p["name"]), compactJSON(p["input"]))
 		case "tool_result":
 			flush()
-			text, err := toolText(p["content"])
+			text, err := toolContent(p["content"])
 			if err != nil {
 				return err
 			}
 			c.messages = append(c.messages, fields{"role": "tool", "tool_call_id": p["tool_use_id"], "content": text})
 		default:
-			return errors.New("only text and client tool calls are supported")
+			return errors.New("unsupported message content block")
 		}
 	}
 	flush()
@@ -175,7 +221,7 @@ func (c *chatInput) translate(in fields) (fields, error) {
 		}
 	}
 	if len(c.messages) == 0 {
-		return nil, errors.New("no text or tool messages")
+		return nil, errors.New("no conversation messages")
 	}
 	out["messages"] = c.messages
 	var tools []fields
@@ -227,8 +273,7 @@ func (c *chatInput) translate(in fields) (fields, error) {
 
 func (a *Agent) compatible(w http.ResponseWriter, r *http.Request) {
 	var input fields
-	if err := decode(w, r, &input); err != nil {
-		reject(w, 400, err.Error())
+	if !decodeInference(w, r, &input) {
 		return
 	}
 	c := chatInput{anthropic: r.URL.Path == "/v1/messages", custom: map[string]bool{}}

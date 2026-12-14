@@ -5,14 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 )
 
-// Client tools are declarations and conversation history. Their execution belongs
-// to the caller. Keep provider-hosted tools, remote media and backend extensions
-// outside the shared chat protocol.
+// A remote image URL may cause the backend to fetch it. Only the fixed
+// OpenRouter destination may receive these parts on shared routes.
+type chatRules struct {
+	openRouter bool
+	images     int64
+}
+
 func validateSharedChat(b map[string]json.RawMessage) error {
+	return new(chatRules).validate(b)
+}
+func (rules *chatRules) validate(b map[string]json.RawMessage) error {
 	for k := range b {
 		switch k {
 		case "model", "messages", "stream", "max_tokens", "max_completion_tokens", "temperature", "top_p", "stop", "seed", "presence_penalty", "frequency_penalty", "stream_options":
@@ -49,7 +57,7 @@ func validateSharedChat(b map[string]json.RawMessage) error {
 		return errors.New("shared resources require chat messages")
 	}
 	for _, msg := range messages {
-		if err := checkChatMessage(msg); err != nil {
+		if err := rules.checkChatMessage(msg); err != nil {
 			return err
 		}
 	}
@@ -145,7 +153,7 @@ func isChatString(raw json.RawMessage) bool {
 	return len(raw) > 0 && raw[0] == '"'
 }
 
-func checkChatMessage(raw json.RawMessage) error {
+func (rules *chatRules) checkChatMessage(raw json.RawMessage) error {
 	msg, err := chatObject(raw, "role", "content", "name", "tool_calls", "tool_call_id", "reasoning_content", "reasoning", "reasoning_details")
 	if err != nil {
 		return err
@@ -184,13 +192,41 @@ func checkChatMessage(raw json.RawMessage) error {
 	}
 	var parts []json.RawMessage
 	if json.Unmarshal(content, &parts) != nil || parts == nil {
-		return errors.New("shared message content must be text")
+		return errors.New("shared message content must be a string or content array")
 	}
 	for _, part := range parts {
-		obj, err := chatObject(part, "type", "text")
-		if err != nil || chatString(obj["type"]) != "text" || !isChatString(obj["text"]) {
-			return errors.New("shared resources accept text content parts only")
+		obj, err := chatObject(part, "type", "text", "image_url")
+		if err != nil {
+			return err
+		}
+		switch chatString(obj["type"]) {
+		case "text":
+			if !isChatString(obj["text"]) || obj["image_url"] != nil {
+				return errors.New("invalid text part")
+			}
+		case "image_url":
+			if !rules.openRouter {
+				return errors.New("shared image input requires an OpenRouter resource")
+			}
+			img, err := chatObject(obj["image_url"], "url", "detail")
+			if err != nil || obj["text"] != nil || !imageSource(chatString(img["url"])) {
+				return errors.New("expected an HTTP(S) image URL or base64 image data URL")
+			}
+			rules.images++
+		default:
+			return errors.New("unsupported shared message content part")
 		}
 	}
 	return nil
+}
+
+// Forward the reference as supplied. RelayPool never downloads images and
+// leaves decoding, resolution, detail and model compatibility to the provider.
+func imageSource(s string) bool {
+	if len(s) >= 11 && strings.EqualFold(s[:11], "data:image/") {
+		header, _, ok := strings.Cut(s, ",")
+		return ok && strings.HasSuffix(strings.ToLower(header), ";base64")
+	}
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
 }

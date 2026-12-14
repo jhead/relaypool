@@ -217,7 +217,11 @@ func (h *harness) openCode(data []byte, base, model string) bool {
 	if os.Getenv("RELAYPOOL_API_KEY") != "" {
 		settings["apiKey"] = "{env:RELAYPOOL_API_KEY}"
 	}
-	entry := map[string]any{"name": "RelayPool", "models": map[string]any{model: map[string]string{"name": "RelayPool · " + model}}}
+	// Let OpenCode send attachments to the selected route. The upstream
+	// decides whether the resolved model accepts image input.
+	profile := map[string]any{"name": "RelayPool · " + model, "attachment": true,
+		"modalities": map[string][]string{"input": {"text", "image"}, "output": {"text"}}}
+	entry := map[string]any{"name": "RelayPool", "models": map[string]any{model: profile}}
 	if key == "provider" {
 		entry["npm"] = "@ai-sdk/openai-compatible"
 		entry["options"] = settings

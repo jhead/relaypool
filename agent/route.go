@@ -217,8 +217,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 	}
 
 	var body map[string]json.RawMessage
-	if e := decode(w, r, &body); e != nil {
-		reject(w, 400, e.Error())
+	if !decodeInference(w, r, &body) {
 		return
 	}
 	var pool string
@@ -236,8 +235,11 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		reject(w, 400, "messages are required")
 		return
 	}
+	// Validate incoming peer traffic before selecting a slot. Check the
+	// actual destination below before allowing any image references through.
+	incoming := chatRules{openRouter: true}
 	if direct != "" {
-		if e := validateSharedChat(body); e != nil {
+		if e := incoming.validate(body); e != nil {
 			reject(w, 400, e.Error())
 			return
 		}
@@ -265,6 +267,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 	tried := map[string]bool{}
 	capacityLimited := false
 	budgetLimited := false
+	var providerError json.RawMessage
 	code, reason := 503, "no online resource in this pool"
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
@@ -375,6 +378,11 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 			_ = a.refreshSnapshot(ctx)
 			continue
 		}
+		if incoming.images > 0 && c.backend.Kind != "openrouter" {
+			reject(w, 400, "shared image input requires an OpenRouter resource")
+			return
+		}
+		providerError = nil
 		tried[c.peer.ID] = true
 		trace.startAttempt(c.peer)
 		resp, retry, st, e := a.attempt(ctx, body, c, strict)
@@ -395,6 +403,14 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		}
 		if resp.StatusCode == 404 || (c.peer.Kind == "openrouter" && (resp.StatusCode == 402 || resp.StatusCode == 403)) || resp.StatusCode == 429 || resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 {
 			code = resp.StatusCode
+			// OpenRouter reports unsupported image input as a 404. Keep its
+			// explanation if no fallback succeeds, including across a team relay.
+			if code == 404 && c.peer.Kind == "openrouter" {
+				data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				if err == nil && json.Valid(data) {
+					providerError = data
+				}
+			}
 			reasonClass := attemptReason(code)
 			budgetLimited = code == 429 && !c.peer.Local && resp.Header.Get("X-RelayPool-Reason") == "budget"
 			if code == 429 && c.peer.Local {
@@ -438,6 +454,10 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		a.settleSpend(resp.hold, trace.event.Cost)
 		result = trace.complete(resp.StatusCode, copied, ctx.Err())
 		resp.Body.Close()
+		return
+	}
+	if code == 404 && providerError != nil {
+		send(w, code, providerError)
 		return
 	}
 	if code == 429 && !capacityLimited && budgetLimited {
@@ -544,7 +564,8 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 			return nil, true, 503, fmt.Errorf("%s lacks its configured key", r.Name)
 		}
 		if r.Kind == "openrouter" {
-			if e := validateSharedChat(body); e != nil {
+			rules := chatRules{openRouter: true}
+			if e := rules.validate(body); e != nil {
 				return nil, true, 400, e
 			}
 			var e error
@@ -552,7 +573,7 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 			if e != nil {
 				return nil, true, 429, e
 			}
-			q, e = a.quote(ctx, r, key, body)
+			q, e = a.quote(ctx, r, key, body, rules.images)
 			if e != nil {
 				var invalid outputLimitError
 				if errors.As(e, &invalid) {
@@ -565,8 +586,11 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 		if e := a.reserve(r, key); e != nil {
 			return nil, true, 429, e
 		}
-	} else if e := validateSharedChat(body); e != nil {
-		return nil, true, 400, e
+	} else {
+		rules := chatRules{openRouter: c.peer.Kind == "openrouter"}
+		if e := rules.validate(body); e != nil {
+			return nil, true, 400, e
+		}
 	}
 	body["model"], _ = json.Marshal(c.peer.Model)
 	raw, e := json.Marshal(body)

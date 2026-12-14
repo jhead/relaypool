@@ -90,10 +90,27 @@ Model routing ignores differences in ASCII capitalization across backends. Each 
 - Pre-stream retry covers connection establishment failures, HTTP 429/502/503/504 and OpenRouter 402/403. After response headers reach the client, a broken stream ends that request. Ambiguous transport losses do not replay a potentially billable prompt. Cancelling the local request cancels the upstream HTTP request.
 - Pause rejects new inference and marks the device’s shared resources offline on the next heartbeat. Active requests may finish. The workload view keeps active calls and the latest 32 outcomes in memory. It stores pool and resource IDs, start time and outcome, without prompt or completion content.
 - Set `"reasoning_effort":"low"` for chat or `"reasoning_effort":"high"` for jobs in the Chat Completions request. Omit the field to use the backend default. Shared requests accept `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. RelayPool forwards the field unchanged to compatible servers and maps it to `reasoning.effort` on eligible OpenRouter endpoints. The backend determines which levels it supports and how they affect generation. Both routers on a shared route need v0.2.11 or newer.
-- Shared endpoints and metered providers accept text chat, client-defined function tools, tool choices, and assistant/tool history. The caller executes functions and returns their results. OpenRouter endpoint selection checks the requested tool capabilities and pricing. Shared requests support streaming, sampling, stop sequences and output length. Media, provider-hosted tools, custom provider options and arbitrary backend extensions are rejected on shared resources. Direct routing to compatible servers forwards additional options supported by that server. Local adapters translate text and function calls to this same Chat Completions interface.
+- Shared endpoints and metered providers accept text chat, client-defined function tools, tool choices, and assistant/tool history. The caller executes functions and returns their results. OpenRouter endpoint selection checks the requested tool capabilities and pricing. Shared requests support streaming, sampling, stop sequences and output length. Shared OpenRouter routes also accept image input. Other shared routes keep their text-only media policy. Shared routes reject provider-hosted tools, custom provider options and arbitrary backend extensions. Direct routing to compatible servers forwards additional options supported by that server. Local adapters translate text, images and function calls to this same Chat Completions interface.
 - The router refreshes resource inventory and signed access grants in the background. Each serving relay verifies the grant locally. A valid grant can authorize new requests during a control-plane outage until its expiry (at most five minutes). A new process needs a fresh snapshot. Mixed-version installations with older agents or Workers use online validation.
 
 To verify a specific route, run `relaypool check RESOURCE_ID` using an ID from `relaypool status`. In scripts a failed connection check exits nonzero. `relaypool private-only on` limits inference to local loopback and verified tailnet endpoints. `relaypool private-only off` restores ordinary routing. Each command targets your running daemon. [Tailscale setup and runtime behavior](../docs/teams.md#tailscale-and-private-inference)
+
+## OpenRouter image input
+
+Send [image URLs or inline base64 images](https://openrouter.ai/blog/tutorials/send-image-to-llm/) in Chat Completions messages. Use a pool or model that routes to OpenRouter. On a team, update both the requesting router and the resource host to v0.2.15 or later. RelayPool forwards the references without downloading them. OpenRouter decides whether the selected model accepts the input. The JSON request limit is 32 MiB, including base64 encoding.
+
+```json
+{
+  "model": "pool:auto:deepseek/deepseek-v4.1-flash-1017",
+  "messages": [{
+    "role": "user",
+    "content": [
+      {"type": "text", "text": "Describe this image."},
+      {"type": "image_url", "image_url": {"url": "https://example.org/photo.png", "detail": "auto"}}
+    ]
+  }]
+}
+```
 
 ## OpenRouter limits
 
@@ -118,7 +135,7 @@ Before each paid request the agent checks the provider's key metadata. A missing
 
 The agent also consults the live endpoint catalog for the exact model chosen for that request. It selects a uniquely pinnable provider endpoint with bounded text-token prices and a known context length. It rounds prices up, sets a provider allowlist and maximum prices on the outgoing request, disables provider fallback and plugins, and honors requested output limits up to the eligible endpoint’s maximum completion length and context length. When the client omits the limit, the default is up to 1,024. Unknown nonzero charges, tiered pricing and unsupported endpoints make a quote ineligible. This assumes the provider honors its advertised context, text-token prices and request constraints. [Provider routing rules](https://openrouter.ai/docs/guides/routing/provider-selection) · [Endpoint catalog](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model)
 
-**Pending and settled costs.** Before dispatch, the agent checks both the key’s remaining allowance and the local ceiling. It holds the price of the entire input context plus the requested maximum output, then replaces the hold with OpenRouter’s [reported cost](https://openrouter.ai/docs/cookbook/administration/usage-accounting), rounded up to whole microdollars. The local ledger covers today and the preceding 32 UTC dates. A request can still return HTTP 429 with `X-RelayPool-Reason: budget` if its maximum cost would exceed the available allowance.
+**Pending and settled costs.** Before dispatch, the agent checks both the key’s remaining allowance and the local ceiling. It holds the price of the entire input context, the requested maximum output and any separately quoted per-image fees, then replaces the hold with OpenRouter’s [reported cost](https://openrouter.ai/docs/cookbook/administration/usage-accounting), rounded up to whole microdollars. The local ledger covers today and the preceding 32 UTC dates. A request can still return HTTP 429 with `X-RelayPool-Reason: budget` if its maximum cost would exceed the available allowance.
 
 A failed dial or HTTP 4xx releases the hold. If delivery is uncertain or the response omits cost, the agent keeps the hold for at least five minutes. On the next successful check of that key, it applies any usage beyond the local paid total, up to the hold amount. This reconciliation is approximate when reporting lags, a key resets, or another application uses the key. On upgrade, unambiguous legacy reservations are reconciled against the verified key. Ambiguous entries remain until they age out.
 
@@ -147,7 +164,7 @@ codex --profile relaypool
 relaypool harness remove codex
 ```
 
-The loopback server accepts `POST /v1/responses` and `POST /v1/messages` for stateless text and client functions. It translates to Chat Completions before routing. Both JSON and server-sent events are supported. Tool arguments are reassembled before delivery. Send the complete conversation each turn. Hosted tools, media, stored response IDs, background tasks and token counting are unsupported.
+The loopback server accepts `POST /v1/responses` and `POST /v1/messages` for stateless text, images and client functions. It translates to Chat Completions before routing. Both JSON and server-sent events are supported. Tool arguments are reassembled before delivery. Send the complete conversation each turn. Hosted tools, image generation, stored response IDs, background tasks and token counting are unsupported.
 
 ## Administration
 
