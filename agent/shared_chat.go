@@ -10,11 +10,11 @@ import (
 	"strings"
 )
 
-// A remote image URL may cause the backend to fetch it. Only the fixed
-// OpenRouter destination may receive these parts on shared routes.
+// A remote image URL may cause the backend to fetch it. Only fixed
+// hosted provider destinations may receive these parts on shared routes.
 type chatRules struct {
-	openRouter bool
-	hasImage   bool
+	allowImages bool
+	hasImage    bool
 }
 
 func validateSharedChat(b map[string]json.RawMessage) error {
@@ -205,8 +205,8 @@ func (rules *chatRules) checkChatMessage(raw json.RawMessage) error {
 				return errors.New("invalid text part")
 			}
 		case "image_url":
-			if !rules.openRouter {
-				return errors.New("shared image input requires an OpenRouter resource")
+			if !rules.allowImages {
+				return errors.New("shared image input requires an OpenRouter or OpenAI resource")
 			}
 			img, err := chatObject(obj["image_url"], "url", "detail")
 			if err != nil || obj["text"] != nil || !imageSource(chatString(img["url"])) {

@@ -28,6 +28,7 @@ func (f *endpointFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.Base, "llama-url", "", "Alias for --url")
 	fs.StringVar(&f.engine, "engine", "", "Local preset: ollama, lmstudio or llama.cpp")
 	fs.BoolVar(&f.detect, "detect", false, "Use the sole local server advertising models")
+	fs.BoolVar(&f.OpenAI, "openai", false, "Use the OpenAI API (default key variable OPENAI_API_KEY)")
 	fs.BoolVar(&f.OpenRouter, "openrouter", false, "Use OpenRouter with a dedicated capped key")
 	fs.StringVar(&f.Name, "resource-name", "", "Resource display name")
 	fs.StringVar(&f.KeyEnv, "api-key-env", "", "Name of the variable holding the backend key")
@@ -59,6 +60,9 @@ func (f *endpointFlags) apply(ctx context.Context, fs *flag.FlagSet, c *Config, 
 	if f.detect {
 		sources++
 	}
+	if f.OpenAI {
+		sources++
+	}
 	if f.OpenRouter {
 		sources++
 	}
@@ -66,7 +70,7 @@ func (f *endpointFlags) apply(ctx context.Context, fs *flag.FlagSet, c *Config, 
 		return nil
 	}
 	if sources != 1 {
-		return errors.New("choose one of --url, --detect, --engine or --openrouter")
+		return errors.New("choose one of --url, --detect, --engine, --openai or --openrouter")
 	}
 	if f.MaxConcurrent < 0 || f.MaxConcurrent > 1024 {
 		return errors.New("--max-concurrent must be between 1 and 1024, or 0 for default")
@@ -108,6 +112,8 @@ func (f *endpointFlags) apply(ctx context.Context, fs *flag.FlagSet, c *Config, 
 		if f.Base == "" {
 			return errors.New("choose ollama, lmstudio or llama.cpp")
 		}
+	case f.OpenAI:
+		f.Base = openAIBase
 	case f.OpenRouter:
 		f.Base = "https://openrouter.ai/api/v1"
 	}

@@ -82,18 +82,48 @@ Model routing ignores differences in ASCII capitalization across backends. Each 
 - `GET /v1/models` lists `auto`, configured pool aliases and distinct exact model IDs available across the resources. Request `"model":"private"` to use each pool member’s first available selected model, or `"model":"qwen/large"` to use only resources serving that exact ID. Request `"model":"pool:private:qwen/large"` to restrict both the pool and the model. An exact-model request never silently falls back to a different model.
 - Pool aliases take precedence over an upstream ID with the same name. The `pool:<pool-name>:<exact ID>` form preserves all characters in the exact ID, including embedded colons. For an actual upstream model named `auto`, use `pool:auto:auto`. Discovery returns the qualified spelling for conflicting or reserved-prefix names.
 - Older single-model resource configurations load as one selected model. For new configurations, use `models` for the ordered selection and `model` for its first ID. Pools refer to stable resource IDs and remain local to each router.
-- `auto` chooses compatible endpoints (including hosted APIs) before OpenRouter. It ranks them by the fraction of occupied slots, with local compute preferred on ties. A custom `ordered` pool tries members in the configured order. `least_busy` sends concurrent work to the configured member with the lowest fraction of occupied slots and breaks ties by member order. Pick explicit members for model compatibility, privacy and quality requirements.
-- Each contributor enforces `max_concurrent` atomically across local clients and all peers. Set it to 1 for a desktop that saturates on one generation, or to the concurrency your upstream server supports. Valid explicit values are 1–1,024. An omitted or zero value selects 1 for compatible servers and 4 for OpenRouter. Model entries for the same backend URL, or OpenRouter entries sharing one key, use the strictest configured limit for that backend.
+- `auto` chooses compatible endpoints (including hosted APIs) before the dedicated OpenAI and OpenRouter resources. It ranks them by the fraction of occupied slots, with local compute preferred on ties. A custom `ordered` pool tries members in the configured order. `least_busy` sends concurrent work to the configured member with the lowest fraction of occupied slots and breaks ties by member order. Pick explicit members for model compatibility, privacy and quality requirements.
+- Each contributor enforces `max_concurrent` atomically across local clients and all peers. Set it to 1 for a desktop that saturates on one generation, or to the concurrency your upstream server supports. Valid explicit values are 1–1,024. An omitted or zero value selects 1 for compatible servers and 4 for OpenAI and OpenRouter. Model entries for the same backend URL, or entries sharing one key for OpenAI or OpenRouter, use the strictest configured limit for that backend.
 - A slot stays occupied through the response body, including streamed tokens. A saturated backend is skipped even in an ordered pool. Local clients receive HTTP 429 and `Retry-After: 1` when all available slots are busy. The contributor releases the slot when the upstream HTTP request ends or the client disconnects. Register each backend with one contributing agent. Other daemons and traffic that bypasses RelayPool are outside its slot count.
 - Capacity and in-flight counts are included in contribution heartbeats. While load changes, the agent coalesces updates on a two-second timer. The router prefers other members when a snapshot reports saturation. If every remote candidate appears occupied, it can ask a contributor directly in case a slot just freed.
 - Resources are probed via `GET <base>/models` every 15 seconds. Each selected ID is matched against the same catalog response. Contribution heartbeats report configured resources and the subset currently serving requests. A sleeping host's heartbeat expires after 90 seconds. A connection refusal can trigger failover sooner. The local inventory also reports health failures and their cause.
 - Pre-stream retry covers connection establishment failures, HTTP 429/502/503/504 and OpenRouter 402/403. After response headers reach the client, a broken stream ends that request. Ambiguous transport losses do not replay a potentially billable prompt. Cancelling the local request cancels the upstream HTTP request.
 - Pause rejects new inference and marks the device’s shared resources offline on the next heartbeat. Active requests may finish. The workload view keeps active calls and the latest 32 outcomes in memory. It stores pool and resource IDs, start time and outcome, without prompt or completion content.
 - Set `"reasoning_effort":"low"` for chat or `"reasoning_effort":"high"` for jobs in the Chat Completions request. Omit the field to use the backend default. Shared requests accept `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. RelayPool forwards the field unchanged to compatible servers and maps it to `reasoning.effort` on eligible OpenRouter endpoints. The backend determines which levels it supports and how they affect generation. Both routers on a shared route need v0.2.11 or newer.
-- Shared endpoints and metered providers accept text chat, client-defined function tools, tool choices, and assistant/tool history. The caller executes functions and returns their results. OpenRouter chooses the provider and determines whether the model supports the requested features. Shared requests support streaming, sampling, stop sequences and output length. Shared OpenRouter routes also accept image input. Other shared routes keep their text-only media policy. Shared routes reject provider-hosted tools, custom provider options and arbitrary backend extensions. Direct routing to compatible servers forwards additional options supported by that server. Local adapters translate text, images and function calls to this same Chat Completions interface.
+- Shared endpoints and metered providers accept text chat, client-defined function tools, tool choices, and assistant/tool history. The caller executes functions and returns their results. OpenRouter chooses the provider and determines whether the model supports the requested features. Shared requests support streaming, sampling, stop sequences and output length. Shared OpenAI and OpenRouter routes also accept image input. Other shared routes keep their text-only media policy. Shared routes reject provider-hosted tools, custom provider options and arbitrary backend extensions. Direct routing to compatible servers forwards additional options supported by that server. Local adapters translate text, images and function calls to this same Chat Completions interface.
 - The router refreshes resource inventory and signed access grants in the background. Each serving relay verifies the grant locally. A valid grant can authorize new requests during a control-plane outage until its expiry (at most five minutes). A new process needs a fresh snapshot. Mixed-version installations with older agents or Workers use online validation.
 
 To verify a specific route, run `relaypool check RESOURCE_ID` using an ID from `relaypool status`. In scripts a failed connection check exits nonzero. `relaypool private-only on` limits inference to local loopback and verified tailnet endpoints. `relaypool private-only off` restores ordinary routing. Each command targets your running daemon. [Tailscale setup and runtime behavior](../docs/teams.md#tailscale-and-private-inference)
+
+## OpenAI API
+
+Create an [OpenAI API key](https://platform.openai.com/api-keys) and make it available to the router as `OPENAI_API_KEY`. See [Linux service setup](../docs/linux.md#manage-the-running-router) or [Mac Keychain setup](../mac/README.md#openai-api).
+
+```sh
+relaypool models --openai
+relaypool resource set --openai --model gpt-5-mini --max-concurrent 4 --rpm 20
+```
+
+Choose a chat or reasoning model from your [model list](https://developers.openai.com/api/reference/resources/models/methods/list). The catalog includes other model types too. Repeat `--model` to expose more models. An equivalent entry in `resources` looks like this.
+
+```json
+{
+  "id": "openai-project",
+  "name": "OpenAI",
+  "kind": "openai_api",
+  "base_url": "https://api.openai.com/v1",
+  "api_key_env": "OPENAI_API_KEY",
+  "model": "gpt-5-mini",
+  "models": ["gpt-5-mini"],
+  "max_concurrent": 4,
+  "rpm": 20
+}
+```
+
+- Select `pool:auto:gpt-5-mini` for that model or use a dedicated pool to pin requests to this project. The `openai_api` type fixes the destination to OpenAI. The existing `openai` type remains a generic compatible endpoint.
+- On the key host, `POST /v1/responses` forwards [native Responses](https://developers.openai.com/api/reference/resources/responses/methods/create), including streaming and hosted tools. OpenAI receives the original options with the selected model ID. Use `"store":false` to request a stateless response. RelayPool does not expose follow-up retrieval endpoints for background jobs.
+- Team relays use [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) with the existing stateless adapters. They support images, reasoning effort and client functions. The key stays on the host. Keep both devices updated for image support and fallback priority.
+- Team and local traffic consume the same credits and share concurrency and rate limits. Zero RPM disables the local rate limit. RelayPool records reported tokens and leaves unavailable cost data blank. Review [OpenAI usage](https://platform.openai.com/usage) for actual charges. RelayPool applies no dollar cap to OpenAI.
 
 ## OpenRouter image input
 

@@ -21,12 +21,12 @@ const usage = `RelayPool — local inference router
 
   relaypool serve
   relaypool enroll --control URL [--name NAME] [--serve]
-       [--detect | --engine ollama|lmstudio|llama.cpp | --url URL | --openrouter]
+       [--detect | --engine ollama|lmstudio|llama.cpp | --url URL | --openai | --openrouter]
        [--model ID ... | --all-models] [--api-key-env NAME] [--advertise URL --listen HOST:PORT]
   relaypool discover [--all]
   relaypool harness list [--model ID]
   relaypool harness show|add|remove codex|claude|opencode|hermes [--model ID]
-  relaypool resource set (--detect | --engine ENGINE | --url URL | --openrouter)
+  relaypool resource set (--detect | --engine ENGINE | --url URL | --openai | --openrouter)
        [--resource-name NAME] [--model ID ... | --all-models] [--api-key-env NAME]
        [--max-concurrent N] [--rpm N] [--monthly-usd USD]
   relaypool resource remove ID
@@ -37,7 +37,7 @@ const usage = `RelayPool — local inference router
   relaypool config apply FILE|-
   relaypool analytics [--scope local|team] [--role client|contributor] [--hours 24]
        [--pool NAME] [--model ID] [--resource ID]
-  relaypool models [--url URL] [--api-key-env NAME]
+  relaypool models [--url URL | --openai] [--api-key-env NAME]
   relaypool status | config | pause | resume | invite | join CODE
   relaypool check RESOURCE_ID_OR_NAME
   relaypool private-only [on|off]

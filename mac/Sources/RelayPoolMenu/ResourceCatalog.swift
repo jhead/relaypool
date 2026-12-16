@@ -33,6 +33,10 @@ struct ResourceCatalog: View {
                         localRow(item)
                     }
                     Label("Other connections", systemImage: "network").font(.headline).padding(.top, 10)
+                    CatalogRow(name: "OpenAI", detail: "Use an API key for Responses and Chat Completions",
+                               symbol: "cloud", tint: Ink.teal) {
+                        choose(.openAI(), nil)
+                    }
                     CatalogRow(name: "OpenRouter", detail: "Hosted models with spending and rate limits",
                                symbol: "arrow.triangle.branch", tint: .indigo) {
                         choose(.openRouter(), nil)

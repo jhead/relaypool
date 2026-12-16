@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 )
@@ -271,26 +269,28 @@ func (c *chatInput) translate(in fields) (fields, error) {
 	return out, nil
 }
 
-func (a *Agent) compatible(w http.ResponseWriter, r *http.Request) {
-	var input fields
-	if !decodeInference(w, r, &input) {
-		return
+// Translate once, and only if a selected backend needs Chat Completions.
+// Retain the original request for a possible native OpenAI fallback.
+func adaptChat(w http.ResponseWriter, body map[string]json.RawMessage, anthropic bool) (map[string]json.RawMessage, *chatOutput, error) {
+	input := fields{}
+	for k, raw := range body {
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, nil, errors.New("invalid request")
+		}
+		input[k] = v
 	}
-	c := chatInput{anthropic: r.URL.Path == "/v1/messages", custom: map[string]bool{}}
+	c := chatInput{anthropic: anthropic, custom: map[string]bool{}}
 	chat, err := c.translate(input)
 	if err != nil {
-		reject(w, 400, err.Error())
-		return
+		return nil, nil, err
 	}
-	data, err := json.Marshal(chat)
-	if err != nil {
-		reject(w, 400, "invalid request")
-		return
+	out := make(map[string]json.RawMessage, len(chat))
+	for k, v := range chat {
+		out[k], err = json.Marshal(v)
+		if err != nil {
+			return nil, nil, errors.New("invalid request")
+		}
 	}
-	req := r.Clone(r.Context())
-	req.Body = io.NopCloser(bytes.NewReader(data))
-	req.ContentLength = int64(len(data))
-	output := newChatOutput(w, c, str(input["model"]), input["stream"] == true)
-	a.route(output, req, "", false)
-	output.finish()
+	return out, newChatOutput(w, c, str(input["model"]), input["stream"] == true), nil
 }

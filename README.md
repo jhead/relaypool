@@ -23,7 +23,7 @@ Combine desktop GPUs, Apple silicon Macs, and hosted models behind one OpenAI-co
 
 - **Balance requests** across machines as their slots fill up.
 - **Discover local models** in Ollama, LM Studio, and llama.cpp.
-- **Choose your fallback** with ordered pools and a capped OpenRouter key.
+- **Choose your fallback** with ordered pools, [OpenAI](agent/README.md#openai-api), or OpenRouter.
 - **Share compute** over Tailscale while provider keys stay on their host.
 - **Trace requests** with per-model latency, usage, and opt-in team reports.
 
@@ -34,7 +34,7 @@ Start a local model server, connect a hosted API, or join a team that already sh
 ### macOS
 
 1. [Download the DMG](https://github.com/jhead/relaypool/releases/latest/download/RelayPool-macOS-arm64.dmg) for Apple Silicon running macOS 14 or later. Drag **RelayPool** to **Applications** and open it.
-2. Open **This device → Add resource**. Choose a detected server, **OpenRouter**, or **OpenAI-compatible endpoint**. Select your models and save.
+2. Open **This device → Add resource**. Choose a detected server, **OpenAI**, **OpenRouter**, or **OpenAI-compatible endpoint**. Select your models and save.
 
 To use shared models instead, open **Team**, enter `https://relaypool.jxh.io`, and choose **Start device enrollment**.
 

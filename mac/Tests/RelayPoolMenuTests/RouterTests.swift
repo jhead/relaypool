@@ -33,6 +33,22 @@ final class FixtureProtocol: URLProtocol {
 }
 
 final class RouterTests: XCTestCase {
+    func testOpenAIPreset() throws {
+        var provider = Backend.openAI()
+        XCTAssertEqual(provider.providerName, "OpenAI")
+        XCTAssertEqual(provider.api_key_env, provider.keyAccount)
+        XCTAssertNotEqual(provider.api_key_env, Backend.openAI().api_key_env)
+        XCTAssertEqual(provider.base_url, "https://api.openai.com/v1")
+        XCTAssertEqual(provider.concurrentLimit, 4)
+        XCTAssertEqual(provider.monthly_usd, 0)
+        provider.setModels(["gpt-5", "gpt-5-mini"])
+        let decoded = try JSONDecoder().decode(Backend.self, from: JSONEncoder().encode(provider))
+        XCTAssertEqual(decoded, provider)
+        XCTAssertEqual(decoded.kind, "openai_api")
+        XCTAssertNil(Backend().providerName)
+        XCTAssertEqual(Backend.openRouter().providerName, "OpenRouter")
+    }
+
     private let statusJSON = """
     {"paused":false,"enrolled":true,"endpoint":"http://127.0.0.1:11458/v1","team":{"id":"fixture","name":"Preview team"},"stats":{"devices":7,"resources":12},"workloads":[{"id":"w","pool":"daily","resource":"gpu","started_at":"2026-12-11T10:00:00Z","status":"completed"}],"resources":[{"id":"gpu","name":"Studio desktop","kind":"llama","model":"qwen-instruct","online":true,"device_name":"RTX 4070 SUPER","local":false,"max_concurrent":2,"in_flight":2},{"id":"mac","name":"MacBook Pro","kind":"llama","model":"local-assistant","online":false,"device_name":"M4 Max","local":true,"detail":"Model server is offline"},{"id":"cloud","name":"OpenRouter","kind":"openrouter","model":"capped-fallback","online":true,"device_name":"MacBook Pro","local":true,"key_used_usd":0.598,"key_limit_usd":10,"max_concurrent":4,"in_flight":1},{"id":"asleep","name":"OpenRouter fallback","kind":"openrouter","model":"personal-model","models":["personal-model"],"online":false,"device_name":"Office Mac mini","local":false,"max_concurrent":4,"in_flight":4,"detail":"All slots occupied"}]}
     """

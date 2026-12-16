@@ -63,7 +63,7 @@ func probeResource(ctx context.Context, base, kind string, private, remote, priv
 		return result
 	}
 	host := u.Hostname()
-	if private && (kind == "openrouter" || !privateTargetURL(base, !remote) || (remote && !privatePeer)) {
+	if private && (hostedProvider(kind) || !privateTargetURL(base, !remote) || (remote && !privatePeer)) {
 		result.Detail = "This route is excluded by private inference."
 		return result
 	}

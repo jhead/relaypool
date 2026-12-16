@@ -94,9 +94,7 @@ func (a *Agent) localHTTP(w http.ResponseWriter, r *http.Request) {
 		models := a.modelListLocked()
 		a.mu.RUnlock()
 		send(w, 200, map[string]any{"object": "list", "data": models})
-	case "POST /v1/responses", "POST /v1/messages":
-		a.compatible(w, r)
-	case "POST /v1/chat/completions":
+	case "POST /v1/responses", "POST /v1/messages", "POST /v1/chat/completions":
 		a.route(w, r, "", false)
 	default:
 		reject(w, 404, "unknown route")
@@ -354,7 +352,7 @@ func (a *Agent) verifyCredit(ctx context.Context, r Resource, key string) error 
 	}
 	credit := keyCredit{used: math.Round((*d.Limit-*d.Remaining)*1e6) / 1e6, limit: *d.Limit}
 	a.mu.Lock()
-	a.credits[keyScope(key)] = credit
+	a.credits[r.keyScope(key)] = credit
 	a.mu.Unlock()
 	return nil
 }

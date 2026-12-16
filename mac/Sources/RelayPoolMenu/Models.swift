@@ -40,7 +40,7 @@ struct InventoryResource: Codable, Identifiable {
     }
     var full: Bool { currentCapacity.map { $0.active >= $0.limit } ?? false }
     var availability: String { isPaused ? "Paused" : !online ? "Offline" : full ? "Busy" : "Online" }
-    var symbol: String { kind == "openrouter" ? "cloud" : (local ? "laptopcomputer" : "desktopcomputer") }
+    var symbol: String { (kind == "openrouter" || kind == "openai_api") ? "cloud" : (local ? "laptopcomputer" : "desktopcomputer") }
 }
 struct Workload: Codable, Identifiable {
     var id: String
@@ -79,6 +79,24 @@ struct Backend: Codable, Identifiable, Equatable {
     init() {}
 
     var keyAccount: String { "RELAYPOOL_BACKEND_" + id.replacingOccurrences(of: "-", with: "").uppercased() }
+
+    var providerName: String? {
+        switch kind {
+        case "openrouter": "OpenRouter"
+        case "openai_api": "OpenAI"
+        default: nil
+        }
+    }
+
+    static func openAI() -> Backend {
+        var b = Backend()
+        b.name = "OpenAI"
+        b.kind = "openai_api"
+        b.base_url = "https://api.openai.com/v1"
+        b.max_concurrent = 4
+        b.api_key_env = b.keyAccount
+        return b
+    }
 
     static func openRouter() -> Backend {
         var b = Backend()
@@ -122,7 +140,7 @@ struct Backend: Codable, Identifiable, Equatable {
     }
 
     var concurrentLimit: Int {
-        get { (max_concurrent ?? 0) > 0 ? max_concurrent! : kind == "openrouter" ? 4 : 1 }
+        get { (max_concurrent ?? 0) > 0 ? max_concurrent! : providerName != nil ? 4 : 1 }
         set { max_concurrent = newValue }
     }
 }

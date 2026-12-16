@@ -21,11 +21,18 @@ var catalogID = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9][A-Za-z0-9._-]*$`
 
 const address = "127.0.0.1:11458"
 
+const openAIBase = "https://api.openai.com/v1"
+
+// "openai" is the existing generic Chat Completions resource type.
+func hostedProvider(kind string) bool {
+	return kind == "openrouter" || kind == "openai_api"
+}
+
 func capacity(configured int, kind string) int {
 	if configured > 0 && configured <= 1024 {
 		return configured
 	}
-	if kind == "openrouter" {
+	if hostedProvider(kind) {
 		return 4
 	}
 	return 1
@@ -75,11 +82,11 @@ func (c Config) normalized() Config {
 }
 
 // A second model or display name for an inference server still occupies the
-// same backend. OpenRouter resources using the same key also share slots.
+// same backend. Hosted resources using the same key also share slots.
 func (r Resource) slotKey() string {
-	if r.Kind == "openrouter" {
+	if hostedProvider(r.Kind) {
 		if key := os.Getenv(r.KeyEnv); key != "" {
-			return keyScope(key)
+			return r.keyScope(key)
 		}
 		return "key-env:" + r.KeyEnv
 	}
@@ -331,12 +338,19 @@ func (c Config) validate() error {
 			if r.MonthlyUSD != 0 {
 				return errors.New("monthly_usd is supported only for OpenRouter")
 			}
+		case "openai_api":
+			if r.BaseURL != openAIBase || r.KeyEnv == "" {
+				return errors.New("OpenAI requires https://api.openai.com/v1 and a key environment variable")
+			}
+			if r.MonthlyUSD != 0 {
+				return errors.New("monthly_usd is supported only for OpenRouter")
+			}
 		case "openrouter":
 			if r.BaseURL != "https://openrouter.ai/api/v1" || r.KeyEnv == "" || r.RPM < 1 || r.MonthlyUSD <= 0 {
 				return errors.New("OpenRouter requires its official endpoint, a key environment variable, positive RPM and a maximum key limit in USD")
 			}
 		default:
-			return errors.New("kind must be openai, llama or openrouter")
+			return errors.New("kind must be openai, openai_api, llama or openrouter")
 		}
 	}
 	names := map[string]bool{"auto": true}

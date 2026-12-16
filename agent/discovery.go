@@ -123,13 +123,29 @@ func singleModel(c modelCatalog) (string, error) {
 func discoverCommand(args []string) error {
 	flags := flag.NewFlagSet("models", flag.ContinueOnError)
 	base := flags.String("url", "http://127.0.0.1:8080/v1", "Server origin or OpenAI-compatible API base URL")
+	openAI := flags.Bool("openai", false, "List OpenAI models using OPENAI_API_KEY or --api-key-env")
 	strict := flags.Bool("private-only", false, "Require loopback or verified Tailscale discovery")
 	keyEnv := flags.String("api-key-env", "", "Environment variable containing the backend API key")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	if *openAI {
+		hasURL := false
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "url" {
+				hasURL = true
+			}
+		})
+		if hasURL {
+			return errors.New("choose either --openai or --url")
+		}
+		*base = openAIBase
+		if *keyEnv == "" {
+			*keyEnv = "OPENAI_API_KEY"
+		}
+	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: relaypool models [--url URL] [--api-key-env NAME]")
+		return errors.New("usage: relaypool models [--url URL | --openai] [--api-key-env NAME]")
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	dir, err := homeDir()
@@ -161,6 +177,7 @@ type endpointEnrollment struct {
 	Name          string
 	RPM           *int
 	Monthly       *float64
+	OpenAI        bool
 	OpenRouter    bool
 	Detected      *localEndpoint
 	KeyEnv        string
@@ -198,7 +215,19 @@ func (l endpointEnrollment) configure(ctx context.Context, client *http.Client, 
 	if index >= 0 {
 		r = c.Resources[index]
 	}
-	if l.OpenRouter {
+	if l.OpenAI {
+		if base != openAIBase {
+			return errors.New("invalid OpenAI API endpoint")
+		}
+		r.Kind = "openai_api"
+		r.BaseURL = openAIBase
+		if index < 0 {
+			r.Name = "OpenAI"
+		}
+		if r.KeyEnv == "" {
+			r.KeyEnv = "OPENAI_API_KEY"
+		}
+	} else if l.OpenRouter {
 		r.Kind = "openrouter"
 		if index < 0 {
 			r.Name = "OpenRouter"

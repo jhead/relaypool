@@ -90,13 +90,17 @@ relaypool resource set --engine ollama --resource-name Desktop \
 relaypool models --url https://api.example.com/inference --api-key-env HOSTED_KEY
 relaypool resource set --url https://api.example.com/inference \
   --resource-name Hosted --model vendor/chat --api-key-env HOSTED_KEY --rpm 20
+relaypool models --openai
+relaypool resource set --openai --model gpt-5-mini --rpm 20 --max-concurrent 4
 relaypool resource set --openrouter --api-key-env ROUTER_KEY \
   --model vendor/model --rpm 10 --monthly-usd 5 --max-concurrent 4
 ```
 
 `resource set` updates the same URL in place, preserving its ID, pool memberships and omitted settings. The first `--model` becomes the default. `--all-models` saves the current catalog, up to 256 IDs. With no selection, new servers must advertise exactly one model. Use explicit IDs for offline setup or [servers without a catalog](../agent/README.md#discover-backend-models). The same flags work with `enroll` on a stopped service.
 
-**Provider credentials.** Put `HOSTED_KEY=…` or `ROUTER_KEY=…` on separate lines in `~/.relaypool/service.env`, set permissions with `chmod 600 ~/.relaypool/service.env`, and restart the user service when idle. Discovery commands that query a protected catalog also need the variable exported in the invoking shell. Only the variable name goes in config. OpenRouter requires a [dedicated capped key](../agent/README.md#openrouter-limits). Set the spending limit in OpenRouter. The `--monthly-usd` option sets the highest monthly or lifetime key cap RelayPool will accept. For other hosted APIs, enforce budgets with the provider. They can receive `auto` traffic alongside your own machines.
+**Provider credentials.** Put `OPENAI_API_KEY=…`, `HOSTED_KEY=…` or `ROUTER_KEY=…` on separate lines in `~/.relaypool/service.env`, set permissions with `chmod 600 ~/.relaypool/service.env`, and restart the user service when idle. Discovery commands that query a protected catalog also need the variable exported in the invoking shell. Only the variable name goes in config. Both OpenAI commands default to `OPENAI_API_KEY`. Use `--api-key-env NAME` to override it. Select [OpenAI chat or reasoning models](../agent/README.md#openai-api) from the catalog.
+
+OpenRouter requires a [dedicated capped key](../agent/README.md#openrouter-limits). Set the spending limit in OpenRouter. The `--monthly-usd` option sets the highest monthly or lifetime key cap RelayPool will accept. For other hosted APIs, enforce budgets with the provider. They can receive `auto` traffic alongside your own machines.
 
 **Pools and reports.** Use IDs from `relaypool status`. Pool member order matters with `ordered`. Use `least_busy` for load balancing. Remove a resource from its pools before deleting it.
 

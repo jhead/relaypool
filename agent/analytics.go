@@ -408,14 +408,24 @@ func (s *usageReader) line(b []byte) {
 		s.sample(data)
 	}
 }
+
+type reportedUsage struct {
+	Input          *int64   `json:"prompt_tokens"`
+	Output         *int64   `json:"completion_tokens"`
+	ResponseInput  *int64   `json:"input_tokens"`
+	ResponseOutput *int64   `json:"output_tokens"`
+	Cost           *float64 `json:"cost"`
+}
+
 func (s *usageReader) sample(b []byte) {
 	var v struct {
-		Error json.RawMessage `json:"error"`
-		Usage *struct {
-			Input  *int64   `json:"prompt_tokens"`
-			Output *int64   `json:"completion_tokens"`
-			Cost   *float64 `json:"cost"`
-		} `json:"usage"`
+		Error    json.RawMessage `json:"error"`
+		Usage    *reportedUsage  `json:"usage"`
+		Type     string          `json:"type"`
+		Status   string          `json:"status"`
+		Response *struct {
+			Usage *reportedUsage `json:"usage"`
+		} `json:"response"`
 		Choices []struct {
 			Finish string `json:"finish_reason"`
 			Delta  struct {
@@ -428,7 +438,22 @@ func (s *usageReader) sample(b []byte) {
 	if json.Unmarshal(b, &v) != nil {
 		return
 	}
-	if len(v.Error) > 0 && string(v.Error) != "null" {
+	switch v.Type {
+	case "response.failed", "error":
+		s.trace.streamError = true
+		s.pendingEnd = true
+	case "response.completed", "response.incomplete":
+		s.pendingEnd = true
+	case "response.output_text.delta", "response.function_call_arguments.delta", "response.reasoning_summary_text.delta", "response.refusal.delta":
+		if s.stream && s.trace.event.TTFT == nil {
+			d := time.Since(s.trace.start).Milliseconds()
+			s.trace.event.TTFT = &d
+		}
+	}
+	if v.Response != nil && v.Response.Usage != nil {
+		v.Usage = v.Response.Usage
+	}
+	if v.Status == "failed" || len(v.Error) > 0 && string(v.Error) != "null" {
 		s.trace.streamError = true
 	}
 	for _, choice := range v.Choices {
@@ -452,6 +477,12 @@ func (s *usageReader) sample(b []byte) {
 		}
 	}
 	if u := v.Usage; u != nil {
+		if u.Input == nil {
+			u.Input = u.ResponseInput
+		}
+		if u.Output == nil {
+			u.Output = u.ResponseOutput
+		}
 		if u.Input != nil && *u.Input >= 0 && *u.Input <= 1e9 {
 			s.trace.event.Input = u.Input
 		}

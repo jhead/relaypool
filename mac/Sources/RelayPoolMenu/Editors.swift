@@ -95,20 +95,20 @@ struct DevicePage: View {
                     get: { router.privateInference },
                     set: { enabled in router.act { try await router.edit { $0.private_only = enabled } } }
                 )).font(.headline).toggleStyle(.switch).disabled(router.busy)
-                Text("Use only loopback or Tailscale connections to relays and inference backends. This excludes OpenRouter and public endpoints. Cloudflare manages team access, and Tailscale may use a DERP relay.")
+                Text("Use only loopback or Tailscale connections to relays and inference backends. This excludes OpenAI, OpenRouter and other public endpoints. Cloudflare manages team access, and Tailscale may use a DERP relay.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Panel { KeepAwakeControls(wake: router.wake) }
             SectionTitle(title: "Routed through this Mac", count: config.resources.count)
             Panel {
                 if config.resources.isEmpty {
-                    EmptyMessage(icon: "cpu", title: "No configured resources", message: "Connect a local server, OpenRouter or another OpenAI-compatible API.")
+                    EmptyMessage(icon: "cpu", title: "No configured resources", message: "Connect a local server, OpenAI, OpenRouter or another OpenAI-compatible API.")
                 } else {
                     ForEach(Array(config.resources.enumerated()), id: \.element.id) { index, backend in
                         if index > 0 { Divider().padding(.vertical, 8) }
                         VStack(alignment: .leading, spacing: 7) {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Image(systemName: backend.kind == "openrouter" ? "cloud" : "cpu")
+                                Image(systemName: backend.providerName != nil ? "cloud" : "cpu")
                                     .foregroundStyle(Ink.teal).accessibilityHidden(true)
                                 Text(backend.name).font(.headline).lineLimit(2).help(backend.name)
                                 Spacer(minLength: 0)
@@ -130,12 +130,14 @@ struct DevicePage: View {
                                 if let live { ResourceStatus(resource: live) }
                             }
                             HStack(spacing: 8) {
-                                Text(backend.kind == "openrouter" ? "OpenRouter" : backend.base_url).lineLimit(1).truncationMode(.middle).help(backend.base_url)
+                                Text(backend.providerName ?? backend.base_url).lineLimit(1).truncationMode(.middle).help(backend.base_url)
                                 Text("·").accessibilityHidden(true)
                                 Text(backend.concurrentLimit == 1 ? "1 concurrent request" : "\(backend.concurrentLimit) concurrent requests")
                             }.font(.caption).foregroundStyle(.secondary)
-                            if backend.kind == "openrouter" {
+                            if backend.rpm > 0 {
                                 Text("\(backend.rpm) requests per minute").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if backend.kind == "openrouter" {
                                 if let live, live.online, let used = live.key_used_usd, let limit = live.key_limit_usd {
                                     OpenRouterUsage(used: used, limit: limit)
                                 } else {
@@ -207,7 +209,11 @@ private struct AddResourceFlow: View {
             }
         } else {
             ResourceCatalog(endpoints: endpoints, searching: scanning, problem: problem, refresh: { revision += 1 }) {
-                selection = $0
+                var backend = $0
+                if backend.kind == "openai_api", !router.managed {
+                    backend.api_key_env = "OPENAI_API_KEY"
+                }
+                selection = backend
                 catalog = $1
             }
             .task(id: revision) {
@@ -240,8 +246,12 @@ private struct BackendEditor: View {
     @State private var userEditedModels = false
     @State private var automaticModel: String?
 
+    private var credential: String {
+        backend.kind == "openai_api" ? key.trimmingCharacters(in: .whitespacesAndNewlines) : key
+    }
+
     private var target: CatalogTarget {
-        CatalogTarget(base_url: backend.base_url, api_key_env: backend.api_key_env, api_key: key)
+        CatalogTarget(base_url: backend.base_url, api_key_env: backend.api_key_env, api_key: credential)
     }
 
     private struct Lookup: Equatable { let target: CatalogTarget; let refresh: Int }
@@ -294,6 +304,10 @@ private struct BackendEditor: View {
                     Text("\(catalog.models.count) found").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if backend.kind == "openai_api" {
+                Text("Choose chat or reasoning models. The catalog also lists models for other tasks.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let discoveryError { Text(discoveryError).font(.caption).foregroundStyle(Ink.warning) }
             ResourceModelSelector(selected: backend.models, catalog: catalogTarget == target ? catalog?.models : nil) { ids in
                 userEditedModels = true
@@ -326,8 +340,8 @@ private struct BackendEditor: View {
         !backend.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !backend.models.isEmpty && backend.models.count <= Backend.modelLimit &&
         !backend.base_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        (backend.kind != "openrouter" || !backend.api_key_env.isEmpty) &&
-        (key.isEmpty || !backend.api_key_env.isEmpty) &&
+        (backend.providerName == nil || !backend.api_key_env.isEmpty) &&
+        (key.isEmpty || (!credential.isEmpty && !backend.api_key_env.isEmpty)) &&
         (back == nil || !router.managed || backend.api_key_env != backend.keyAccount || !key.isEmpty)
     }
 
@@ -335,13 +349,13 @@ private struct BackendEditor: View {
         let restart = !key.isEmpty
         if restart {
             guard router.managed else { throw LocalError.message("Set the key in the environment of the router you started from Terminal.") }
-            try await Secrets.put(key, account: backend.api_key_env)
+            try await Secrets.put(credential, account: backend.api_key_env)
         }
         var saved = backend
         if saved.kind == "llama", saved.base_url != originalURL { saved.kind = "openai" }
         if catalogTarget == target, let catalog { saved.base_url = catalog.base_url }
         try await router.edit {
-            if saved.kind != "openrouter", $0.resources.contains(where: { $0.id != saved.id && $0.base_url == saved.base_url }) {
+            if saved.providerName == nil, $0.resources.contains(where: { $0.id != saved.id && $0.base_url == saved.base_url }) {
                 throw LocalError.message("This server is already configured. Edit it in This device to change the selected models.")
             }
             if let index = $0.resources.firstIndex(where: { $0.id == saved.id }) { $0.resources[index] = saved }
@@ -358,8 +372,8 @@ private struct BackendEditor: View {
             }
             Section {
                 TextField("Display name", text: $backend.name, prompt: Text("e.g. Desktop GPU"))
-                if backend.kind == "openrouter" {
-                    LabeledContent("Provider", value: "OpenRouter")
+                if let provider = backend.providerName {
+                    LabeledContent("Provider", value: provider)
                 } else {
                     Field(title: "OpenAI-compatible API base URL") {
                         TextField("https://api.example.com/v1", text: $backend.base_url)
@@ -377,6 +391,11 @@ private struct BackendEditor: View {
                 Text("Shared requests go through this Mac. It must stay online while your team uses this resource.")
             }
             Section("Credentials") {
+                if backend.kind == "openai_api" {
+                    Link("Create an OpenAI API key", destination: URL(string: "https://platform.openai.com/api-keys")!)
+                    Text("OpenAI bills your API project for requests, including team usage when sharing is on.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if router.managed, backend.api_key_env.isEmpty {
                     Button("Add API key…") { backend.api_key_env = Backend().keyAccount }
                 }
@@ -403,9 +422,14 @@ private struct BackendEditor: View {
                         .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 65)
                     Stepper("Concurrent requests", value: $backend.concurrentLimit, in: 1...1024).labelsHidden()
                 }
-                Text(backend.kind == "openrouter" ? "Limits concurrent paid requests across local and team clients." : "Set the number of requests this server can handle at once. For paid APIs, set a spending cap with your provider.")
+                Text(backend.providerName != nil ? "Limits concurrent paid requests across local and team clients." : "Set the number of requests this server can handle at once. For paid APIs, set a spending cap with your provider.")
                     .font(.caption).foregroundStyle(.secondary)
                 TextField("Requests per minute", value: $backend.rpm, format: .number)
+                if backend.kind == "openai_api" {
+                    Text("Set 0 for no local rate limit. Check spending in your OpenAI dashboard.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Link("View OpenAI usage", destination: URL(string: "https://platform.openai.com/usage")!)
+                }
                 if backend.kind == "openrouter" {
                     TextField("Maximum allowed key limit (USD)", value: $backend.monthly_usd, format: .number)
                     Text("Set a monthly or lifetime limit on your OpenRouter key. RelayPool checks that the limit is at or below this amount before each request. OpenRouter enforces spending and chooses the provider.")

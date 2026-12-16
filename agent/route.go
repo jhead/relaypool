@@ -148,8 +148,8 @@ func (a *Agent) candidatesLocked(pool, direct, exact string) ([]candidate, bool)
 	if strategy == "least_busy" {
 		sort.SliceStable(ordered, func(i, j int) bool {
 			x, y := ordered[i].peer, ordered[j].peer
-			if pool == "auto" && (x.Kind == "openrouter") != (y.Kind == "openrouter") {
-				return y.Kind == "openrouter"
+			if pool == "auto" && hostedProvider(x.Kind) != hostedProvider(y.Kind) {
+				return hostedProvider(y.Kind)
 			}
 			xLoad, yLoad := x.InFlight*y.MaxConcurrent, y.InFlight*x.MaxConcurrent
 			if xLoad != yLoad {
@@ -160,17 +160,21 @@ func (a *Agent) candidatesLocked(pool, direct, exact string) ([]candidate, bool)
 	}
 	return ordered, known
 }
-func keyScope(key string) string {
+func (r Resource) keyScope(key string) string {
 	h := sha256.Sum256([]byte(key))
-	return "or-" + hex.EncodeToString(h[:])
+	prefix := "or-" // Preserve existing OpenRouter rate history.
+	if r.Kind == "openai_api" {
+		prefix = "openai-"
+	}
+	return prefix + hex.EncodeToString(h[:])
 }
 func (a *Agent) reserve(r Resource, key string) error {
 	if r.RPM == 0 {
 		return nil
 	}
 	scope := r.ID
-	if r.Kind == "openrouter" {
-		scope = keyScope(key)
+	if hostedProvider(r.Kind) {
+		scope = r.keyScope(key)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -231,13 +235,18 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 	trace := a.beginTrace(pool, direct)
 	defer trace.finish()
 	w = trace.writer(w)
-	if len(body["messages"]) == 0 {
+	responses := direct == "" && r.URL.Path == "/v1/responses"
+	messages := direct == "" && r.URL.Path == "/v1/messages"
+	var chat map[string]json.RawMessage
+	var output *chatOutput
+	var translationErr error
+	if !responses && !messages && len(body["messages"]) == 0 {
 		reject(w, 400, "messages are required")
 		return
 	}
 	// Validate incoming peer traffic before selecting a slot. Check the
 	// actual destination below before allowing any image references through.
-	incoming := chatRules{openRouter: true}
+	incoming := chatRules{allowImages: true}
 	if direct != "" {
 		if e := incoming.validate(body); e != nil {
 			reject(w, 400, e.Error())
@@ -330,7 +339,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 			c = next
 			break
 		}
-		if c.peer.ID == "" || pool == "auto" && c.peer.Kind == "openrouter" && hintedBusy.peer.ID != "" && hintedBusy.peer.Kind != "openrouter" {
+		if c.peer.ID == "" || pool == "auto" && hostedProvider(c.peer.Kind) && hintedBusy.peer.ID != "" && !hostedProvider(hintedBusy.peer.Kind) {
 			// Probe hardware with a potentially stale full heartbeat before incurring cost.
 			c = hintedBusy
 		}
@@ -379,14 +388,29 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 			_ = a.refreshSnapshot(ctx)
 			continue
 		}
-		if incoming.hasImage && c.backend.Kind != "openrouter" {
-			reject(w, 400, "shared image input requires an OpenRouter resource")
+		if incoming.hasImage && !hostedProvider(c.backend.Kind) {
+			reject(w, 400, "shared image input requires an OpenRouter or OpenAI resource")
 			return
 		}
-		providerError = nil
 		tried[c.peer.ID] = true
+		native := responses && c.peer.Local && c.backend.Kind == "openai_api"
+		payload := body
+		adapt := messages || responses && !native
+		if adapt {
+			if chat == nil && translationErr == nil {
+				chat, output, translationErr = adaptChat(w, body, messages)
+			}
+			if translationErr != nil {
+				if len(tried) == 1 {
+					code, reason = 400, translationErr.Error()
+				}
+				continue
+			}
+			payload = chat
+		}
+		providerError = nil
 		trace.startAttempt(c.peer)
-		resp, retry, st, e := a.attempt(ctx, body, c, strict)
+		resp, retry, st, e := a.attempt(ctx, payload, c, strict, native)
 		if e != nil {
 			if ctx.Err() != nil {
 				result = trace.cancel(499)
@@ -402,11 +426,19 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 			reject(w, st, reason)
 			return
 		}
+		// Authentication errors can echo credential details. Keep them off
+		// the relay and out of local client logs.
+		if c.backend.Kind == "openai_api" && (resp.StatusCode == 401 || resp.StatusCode == 403) {
+			resp.Body.Close()
+			code, reason = resp.StatusCode, "OpenAI denied access. Check the API key and project permissions on the host."
+			trace.endAttempt(code, "rejected")
+			continue
+		}
 		if resp.StatusCode == 404 || (c.peer.Kind == "openrouter" && (resp.StatusCode == 402 || resp.StatusCode == 403)) || resp.StatusCode == 429 || resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 {
 			code = resp.StatusCode
 			// OpenRouter reports unsupported image input as a 404. Keep its
 			// explanation if no fallback succeeds, including across a team relay.
-			if code == 404 && c.peer.Kind == "openrouter" {
+			if code == 404 && hostedProvider(c.peer.Kind) || code == 429 && c.backend.Kind == "openai_api" && direct == "" {
 				data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 				if err == nil && json.Valid(data) {
 					providerError = data
@@ -435,6 +467,10 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 			reject(w, 502, "upstream redirect refused")
 			return
 		}
+		if adapt {
+			w = output
+			defer output.finish()
+		}
 		ct := resp.Header.Get("Content-Type")
 		trace.response(resp.StatusCode)
 		observed := trace.observe(resp.Body, ct)
@@ -454,7 +490,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		resp.Body.Close()
 		return
 	}
-	if code == 404 && providerError != nil {
+	if providerError != nil && (code == 404 || code == 429 && !capacityLimited) {
 		send(w, code, providerError)
 		return
 	}
@@ -515,7 +551,7 @@ func copyStream(w http.ResponseWriter, c *http.ResponseController, src *usageRea
 	}
 }
 
-func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c candidate, strict bool) (*http.Response, bool, int, error) {
+func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c candidate, strict, nativeResponses bool) (*http.Response, bool, int, error) {
 	client := a.client
 	path := "/chat/completions"
 	if strict {
@@ -538,7 +574,9 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 	body = outgoing
 	base, key := c.peer.BaseURL, c.peer.Token
 	if c.peer.Local {
-		if string(body["stream"]) == "true" {
+		if nativeResponses {
+			path = "/responses"
+		} else if string(body["stream"]) == "true" {
 			options := map[string]json.RawMessage{}
 			if raw, ok := body["stream_options"]; ok {
 				_ = json.Unmarshal(raw, &options)
@@ -554,8 +592,12 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 		if r.KeyEnv != "" && key == "" {
 			return nil, true, 503, fmt.Errorf("%s lacks its configured key", r.Name)
 		}
+		if r.Kind == "openai_api" && !nativeResponses && body["max_tokens"] != nil && body["max_completion_tokens"] == nil {
+			body["max_completion_tokens"] = body["max_tokens"]
+			delete(body, "max_tokens")
+		}
 		if r.Kind == "openrouter" {
-			rules := chatRules{openRouter: true}
+			rules := chatRules{allowImages: true}
 			if e := rules.validate(body); e != nil {
 				return nil, true, 400, e
 			}
@@ -573,7 +615,7 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 			return nil, true, 429, e
 		}
 	} else {
-		rules := chatRules{openRouter: c.peer.Kind == "openrouter"}
+		rules := chatRules{allowImages: hostedProvider(c.peer.Kind)}
 		if e := rules.validate(body); e != nil {
 			return nil, true, 400, e
 		}

@@ -258,7 +258,7 @@ func TestOpenRouterCreditGate(t *testing.T) {
 			}
 			return respond(200, `{"data":`+v.data+"}"), nil
 		})
-		resp, _, _, e := a.attempt(context.Background(), body, candidate{Peer{Local: true, Model: r.Model}, r}, false)
+		resp, _, _, e := a.attempt(context.Background(), body, candidate{Peer{Local: true, Model: r.Model}, r}, false, false)
 		if resp != nil {
 			resp.Body.Close()
 		}
