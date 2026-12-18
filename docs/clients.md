@@ -39,7 +39,9 @@ The Mac app and CLI check the environment they run in, including `CODEX_HOME`, `
 
 ## Compatibility
 
-[Codex uses Responses](https://developers.openai.com/codex/config-reference/), and [Claude Code uses Messages](https://code.claude.com/docs/en/llm-gateway). When the local router holds the [OpenAI API key](../agent/README.md#openai-api), it sends Responses requests directly to OpenAI. Other routes translate Responses to Chat Completions. Messages always uses the translator. OpenCode and Hermes use Chat Completions directly. All four follow your routing, pause, privacy and provider limits.
+[Codex uses Responses](https://developers.openai.com/codex/config-reference/), and [Claude Code uses Messages](https://code.claude.com/docs/en/llm-gateway). For [OpenAI API resources](../agent/README.md#openai-api), RelayPool keeps Responses in the native format on both local and team routes. Other routes translate Responses to Chat Completions. Messages always uses the translator. OpenCode and Hermes use Chat Completions directly. All four follow your routing, pause, privacy and provider limits.
+
+**Shared OpenAI requests** require v0.2.18 or later on both the requesting device and the key host. Use `store: false` and replay the complete output, including reasoning and function call items, before sending tool results. Select an OpenAI-only pool to keep every turn on that protocol.
 
 The adapters cover stateless text, image input, streamed replies, function declarations, calls and tool results. They need full conversation history each turn. Tool arguments arrive after assembly. Hosted tools, server-side conversations, extended thinking blocks, token counting and background runs are outside this subset. Select a model with enough context for the client’s instructions and tools.
 

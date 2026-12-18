@@ -235,7 +235,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 	trace := a.beginTrace(pool, direct)
 	defer trace.finish()
 	w = trace.writer(w)
-	responses := direct == "" && r.URL.Path == "/v1/responses"
+	responses := strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/v1/responses")
 	messages := direct == "" && r.URL.Path == "/v1/messages"
 	var chat map[string]json.RawMessage
 	var output *chatOutput
@@ -247,7 +247,7 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 	// Validate incoming peer traffic before selecting a slot. Check the
 	// actual destination below before allowing any image references through.
 	incoming := chatRules{allowImages: true}
-	if direct != "" {
+	if direct != "" && !responses {
 		if e := incoming.validate(body); e != nil {
 			reject(w, 400, e.Error())
 			return
@@ -393,7 +393,13 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 			return
 		}
 		tried[c.peer.ID] = true
-		native := responses && c.peer.Local && c.backend.Kind == "openai_api"
+		native := responses && c.peer.Kind == "openai_api"
+		// A peer can have a stale directory entry. Never translate a native
+		// peer request or forward it to a replacement backend.
+		if direct != "" && responses && !native {
+			reject(w, 400, "shared Responses requires an OpenAI API resource")
+			return
+		}
 		payload := body
 		adapt := messages || responses && !native
 		if adapt {
@@ -410,6 +416,15 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 		}
 		providerError = nil
 		trace.startAttempt(c.peer)
+		if native && (direct != "" || !c.peer.Local) {
+			var err error
+			payload, err = sharedResponses(body)
+			if err != nil {
+				trace.endAttempt(400, "rejected")
+				code, reason = 400, err.Error()
+				continue
+			}
+		}
 		resp, retry, st, e := a.attempt(ctx, payload, c, strict, native)
 		if e != nil {
 			if ctx.Err() != nil {
@@ -442,6 +457,12 @@ func (a *Agent) route(w http.ResponseWriter, r *http.Request, direct string, pri
 				data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 				if err == nil && json.Valid(data) {
 					providerError = data
+					if native && !c.peer.Local && code == 404 {
+						var old struct{ Error struct{ Message string } }
+						if json.Unmarshal(data, &old) == nil && old.Error.Message == "unknown route" {
+							providerError = json.RawMessage(`{"error":{"message":"Update RelayPool on the OpenAI host to v0.2.18 or later for native Responses."}}`)
+						}
+					}
 				}
 			}
 			reasonClass := attemptReason(code)
@@ -573,10 +594,11 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 	}
 	body = outgoing
 	base, key := c.peer.BaseURL, c.peer.Token
+	if nativeResponses {
+		path = "/responses"
+	}
 	if c.peer.Local {
-		if nativeResponses {
-			path = "/responses"
-		} else if string(body["stream"]) == "true" {
+		if !nativeResponses && string(body["stream"]) == "true" {
 			options := map[string]json.RawMessage{}
 			if raw, ok := body["stream_options"]; ok {
 				_ = json.Unmarshal(raw, &options)
@@ -614,7 +636,7 @@ func (a *Agent) attempt(ctx context.Context, body map[string]json.RawMessage, c 
 		if e := a.reserve(r, key); e != nil {
 			return nil, true, 429, e
 		}
-	} else {
+	} else if !nativeResponses {
 		rules := chatRules{allowImages: hostedProvider(c.peer.Kind)}
 		if e := rules.validate(body); e != nil {
 			return nil, true, 400, e

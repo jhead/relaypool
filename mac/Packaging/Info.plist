@@ -6,8 +6,8 @@
 <key>CFBundleDisplayName</key><string>RelayPool</string>
 <key>CFBundleExecutable</key><string>RelayPoolMenu</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>20</string>
-<key>CFBundleShortVersionString</key><string>0.2.17</string>
+<key>CFBundleVersion</key><string>21</string>
+<key>CFBundleShortVersionString</key><string>0.2.18</string>
 <key>CFBundleIconFile</key><string>RelayPool</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><false/>

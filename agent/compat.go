@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// Stateless adapters on the loopback listener. Team relays still
-// receive only the restricted Chat Completions format.
+// Stateless adapters on the loopback listener. Dedicated OpenAI resources
+// receive Responses in their original format, including over a team relay.
 type fields = map[string]any
 
 func str(v any) string         { s, _ := v.(string); return s }

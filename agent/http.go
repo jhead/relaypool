@@ -286,8 +286,9 @@ func (a *Agent) peerHTTP(w http.ResponseWriter, r *http.Request) {
 	// Only this narrow inference handler is mounted on the non-loopback listener.
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	privatePath := len(parts) == 6 && parts[3] == "private" && parts[4] == "chat" && parts[5] == "completions"
+	responsesPath := len(parts) == 4 && parts[3] == "responses"
 	standardPath := len(parts) == 5 && parts[3] == "chat" && parts[4] == "completions"
-	if r.Method != "POST" || !(standardPath || privatePath) || parts[0] != "peer" || !idPattern.MatchString(parts[1]) || parts[2] != "v1" {
+	if r.Method != "POST" || !(standardPath || privatePath || responsesPath) || parts[0] != "peer" || !idPattern.MatchString(parts[1]) || parts[2] != "v1" {
 		reject(w, 404, "unknown route")
 		return
 	}
